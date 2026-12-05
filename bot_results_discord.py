@@ -13,8 +13,13 @@ def _clean(raw):
     return max(parts, key=len) if parts else ""
 
 
+def _clean_url(raw):
+    m = re.search(r"https?://[^\s\"'`<>]+", raw or "")
+    return m.group(0) if m else ""
+
+
 API_KEY = _clean(os.getenv("PANDASCORE_TOKEN", ""))
-WEBHOOK_URL = os.getenv("WEBHOOK_URL", "").strip().strip("<>")
+WEBHOOK_URL = _clean_url(os.getenv("WEBHOOK_URL", ""))
 
 SEEN_FILE = "seen_results_discord.json"
 TZ = timezone(timedelta(hours=3))
@@ -141,7 +146,9 @@ def job():
         sys.exit(1)
 
     log.info("Длина ключа после очистки: %d", len(API_KEY))
+    log.info("Вебхук: начинается с %s..., длина %d", WEBHOOK_URL[:12], len(WEBHOOK_URL))
     matches = fetch_past_matches()
+
     log.info("Получено матчей от API: %d", len(matches))
 
     seen = load_seen()

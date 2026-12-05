@@ -19,8 +19,8 @@ jobs:
       - run: pip install requests
       - run: python bot_results_discord.py
         env:
-          WEBHOOK_URL: \${{ secrets.DISCORD_WEBHOOK_RESULTS }}
-          PANDASCORE_TOKEN: \${{ secrets.PANDASCORE_TOKEN }}
+          WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_RESULTS }}
+          PANDASCORE_TOKEN: ${{ secrets.PANDASCORE_TOKEN }}
       - name: Сохранить историю матчей
         run: |
           git config user.name "cs2-bot"

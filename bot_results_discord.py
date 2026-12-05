@@ -1,13 +1,20 @@
 import json
 import logging
 import os
+import re
 import sys
 from datetime import datetime, timezone, timedelta
 
 import requests
 
+
+def _clean(raw):
+    parts = re.findall(r"[A-Za-z0-9_-]+", raw or "")
+    return max(parts, key=len) if parts else ""
+
+
+API_KEY = _clean(os.getenv("PANDASCORE_TOKEN", ""))
 WEBHOOK_URL = os.getenv("WEBHOOK_URL", "").strip().strip("<>")
-API_KEY = os.getenv("PANDASCORE_TOKEN", "").strip().strip("<>")
 
 SEEN_FILE = "seen_results_discord.json"
 TZ = timezone(timedelta(hours=3))
@@ -133,6 +140,7 @@ def job():
         log.error("Нет WEBHOOK_URL или PANDASCORE_TOKEN — проверь секреты!")
         sys.exit(1)
 
+    log.info("Длина ключа после очистки: %d", len(API_KEY))
     matches = fetch_past_matches()
     log.info("Получено матчей от API: %d", len(matches))
 

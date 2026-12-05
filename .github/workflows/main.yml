@@ -2,7 +2,7 @@ name: CS2 бот итогов
 
 on:
   schedule:
-    - cron: "0 * * * *"
+    - cron: "*/15 * * * *"
   workflow_dispatch:
 
 permissions:

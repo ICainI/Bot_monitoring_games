@@ -1,0 +1,30 @@
+name: CS2 бот итогов
+
+on:
+  schedule:
+    - cron: "0 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  results:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install requests
+      - run: python bot_results_discord.py
+        env:
+          WEBHOOK_URL: \${{ secrets.DISCORD_WEBHOOK_RESULTS }}
+          PANDASCORE_TOKEN: \${{ secrets.PANDASCORE_TOKEN }}
+      - name: Сохранить историю матчей
+        run: |
+          git config user.name "cs2-bot"
+          git config user.email "cs2-bot@users.noreply.github.com"
+          git add seen_results_discord.json
+          git diff --cached --quiet || git commit -m "update seen [skip ci]"
+          git push

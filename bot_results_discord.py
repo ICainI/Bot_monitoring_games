@@ -6,8 +6,8 @@ from datetime import datetime, timezone, timedelta
 
 import requests
 
-WEBHOOK_URL = os.getenv("WEBHOOK_URL", "")
-API_KEY = os.getenv("PANDASCORE_TOKEN", "")
+WEBHOOK_URL = os.getenv("WEBHOOK_URL", "").strip().strip("<>")
+API_KEY = os.getenv("PANDASCORE_TOKEN", "").strip().strip("<>")
 
 SEEN_FILE = "seen_results_discord.json"
 TZ = timezone(timedelta(hours=3))

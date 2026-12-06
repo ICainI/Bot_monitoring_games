@@ -2,6 +2,7 @@ import json
 import logging
 import os
 import re
+import sys
 from datetime import datetime, timezone, timedelta
 
 import requests
@@ -105,7 +106,7 @@ def job():
         log.error("Нет WEBHOOK_URL или PANDASCORE_TOKEN — проверь секреты!")
         sys.exit(1)
 
-    log.info("Длина ключа после очистки: %d", len(API_KEY))
+    log.info("Длина ключа после очистки: %d", len(API_KEY))  # ← см. пояснение ниже
     log.info("Вебхук: начинается с %s..., длина %d", WEBHOOK_URL[:12], len(WEBHOOK_URL))
 
     try:

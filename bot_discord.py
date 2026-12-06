@@ -68,40 +68,47 @@ def fetch_upcoming_matches():
     return r.json()
 
 
-def build_message(matches):
-    by_tournament = {}
+def build_embeds(matches):
+    """Собирает список Discord-карточек: одна карточка = один матч."""
+    embeds = []
     for m in matches:
+        opponents = [(o.get("opponent") or {}) for o in m.get("opponents", [])]
+        names = [op.get("name", "TBD") for op in opponents]
+        while len(names) < 2:
+            names.append("TBD")
+        logos = [op.get("image_url") for op in opponents]
+
         league = (m.get("league") or {}).get("name", "Неизвестный турнир")
         serie = (m.get("serie") or {}).get("name", "")
-        title = f"{league} — {serie}" if serie else league
-
-        teams = " vs ".join(
-            (o.get("opponent") or {}).get("name", "TBD")
-            for o in m.get("opponents", [])
-        ) or "TBD"
+        tour = f"{league} — {serie}" if serie else league
 
         begin = m.get("begin_at")
         if begin:
             when = datetime.fromisoformat(begin.replace("Z", "+00:00")).astimezone(TZ)
-            when_str = when.strftime("%d.%m %H:%M")
+            when_str = when.strftime("%d.%m %H:%M") + " МСК"
         else:
             when_str = "время TBD"
 
-        by_tournament.setdefault(title, []).append(f"  • {when_str} — {teams}")
+        embed = {
+            "title": f"{names[0]} vs {names[1]}",
+            "description": f"🎯 {tour}\n🕒 {when_str}",
+            "color": 0x5865F2,
+        }
+        # Логотип первой команды — большая картинка справа
+        if logos and logos[0]:
+            embed["thumbnail"] = {"url": logos[0]}
+        # Логотип второй команды — маленькая иконка внизу рядом с именем
+        if len(logos) > 1 and logos[1]:
+            embed["footer"] = {"text": names[1], "icon_url": logos[1]}
 
-    lines = ["🏆 Новые матчи CS2:"]
-    for title, games in sorted(by_tournament.items()):
-        lines.append("")
-        lines.append(f"🎯 {title}")
-        lines.extend(games)
-
-    return "\n".join(lines)
+        embeds.append(embed)
+    return embeds
 
 
-def send(text):
-    chunks = [text[i:i + 1990] for i in range(0, len(text), 1990)]
-    for chunk in chunks:
-        r = requests.post(WEBHOOK_URL, json={"content": chunk}, timeout=30)
+def send(embeds):
+    # Discord принимает максимум 10 embeds в одном сообщении
+    for i in range(0, len(embeds), 10):
+        r = requests.post(WEBHOOK_URL, json={"embeds": embeds[i:i + 10]}, timeout=30)
         r.raise_for_status()
 
 
@@ -109,9 +116,6 @@ def job():
     if not WEBHOOK_URL or not API_KEY:
         log.error("Нет WEBHOOK_URL или PANDASCORE_TOKEN — проверь секреты!")
         sys.exit(1)
-
-    log.info("Длина ключа после очистки: %d", len(API_KEY))
-    log.info("Вебхук: начинается с %s..., длина %d", WEBHOOK_URL[:12], len(WEBHOOK_URL))
 
     try:
         matches = fetch_upcoming_matches()
@@ -125,7 +129,7 @@ def job():
             return
 
         fresh = [m for m in matches if match_key(m) in new]
-        send(build_message(fresh))
+        send(build_embeds(fresh))
         save_seen(seen | new)
         log.info("Отправлено в Discord: %d новых матчей", len(new))
     except Exception:

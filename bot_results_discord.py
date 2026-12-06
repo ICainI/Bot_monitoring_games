@@ -21,12 +21,11 @@ def _clean_url(raw):
 API_KEY = _clean(os.getenv("PANDASCORE_TOKEN", ""))
 WEBHOOK_URL = _clean_url(os.getenv("WEBHOOK_URL", ""))
 
-SEEN_FILE = "seen_results_discord.json"
-TZ = timezone(timedelta(hours=3))
-HOURS_BACK = 3
+SEEN_FILE = "seen_results_discord.json"   # история уже отправленных итогов
+TZ = timezone(timedelta(hours=3))         # часовой пояс сообщений (МСК)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
-log = logging.getLogger("cs2_results_bot")
+log = logging.getLogger("cs2_discord_bot")
 
 
 def load_seen():
@@ -43,19 +42,26 @@ def save_seen(seen):
 
 
 def match_key(m):
-    return str(m.get("id"))
+    """Уникальный ключ матча: id матча, с запасным вариантом."""
+    if m.get("id") is not None:
+        return f"m_{m['id']}"
+    begin = m.get("begin_at") or ""
+    names = "-".join(
+        (o.get("opponent") or {}).get("name", "TBD") for o in m.get("opponents", [])
+    )
+    return f"raw_{begin}_{names}"
 
 
 def fetch_past_matches():
+    """Завершённые матчи за последние 3 часа."""
     now = datetime.now(timezone.utc)
-    since = now - timedelta(hours=HOURS_BACK)
+    hours_back = now - timedelta(hours=3)
     r = requests.get(
         "https://api.pandascore.co/csgo/matches/past",
         params={
             "token": API_KEY,
-            "per_page": 100,
-            "sort": "begin_at",
-            "range[end_at]": "{},{}".format(since.isoformat(), now.isoformat()),
+            "per_page": 50,
+            "range[end_at]": f"{hours_back.isoformat()},{now.isoformat()}",
         },
         timeout=30,
     )
@@ -63,80 +69,75 @@ def fetch_past_matches():
     return r.json()
 
 
-def extract_scores(m):
-    opponents_list = m.get("opponents") or []
-    results = m.get("results")
-    scores_by_id = {}
-    if isinstance(results, list):
-        for entry in results:
-            if isinstance(entry, dict) and entry.get("team_id") is not None:
-                scores_by_id[entry["team_id"]] = entry.get("score")
-    elif isinstance(results, dict):
-        sc = results.get("score") or []
-        for i, item in enumerate(opponents_list[:2]):
-            oid = (item.get("opponent") or {}).get("id")
-            if oid is not None and i < len(sc):
-                scores_by_id[oid] = sc[i]
-    return opponents_list, scores_by_id
-
-
-def build_results_message(matches):
-    by_tournament = {}
+def build_embeds(matches):
+    """Собирает карточки итогов: одна карточка = один матч."""
+    embeds = []
     for m in matches:
-        league = (m.get("league") or {}).get("name") or "Неизвестный турнир"
-        serie = (m.get("serie") or {}).get("name") or ""
-        title = "{} — {}".format(league, serie) if serie else league
+        opponents = [(o.get("opponent") or {}) for o in m.get("opponents", [])]
+        names = [op.get("name", "TBD") for op in opponents]
+        while len(names) < 2:
+            names.append("TBD")
+        logos = [op.get("image_url") for op in opponents]
 
-        opponents_list, scores_by_id = extract_scores(m)
-        if len(opponents_list) < 2:
-            continue
+        league = (m.get("league") or {}).get("name", "Неизвестный турнир")
+        serie = (m.get("serie") or {}).get("name", "")
+        tour = f"{league} — {serie}" if serie else league
 
-        opp1 = opponents_list[0].get("opponent") or {}
-        opp2 = opponents_list[1].get("opponent") or {}
-        name1 = opp1.get("name") or "TBD"
-        name2 = opp2.get("name") or "TBD"
-        id1 = opp1.get("id")
-        id2 = opp2.get("id")
+        # Счёт и победитель
+        results = m.get("results") or []
+        scores = {}
+        for r_ in results:
+            team_id = r_.get("team_id")
+            scores[team_id] = r_.get("score", 0)
+        winner_id = m.get("winner_id")
 
-        s1 = scores_by_id.get(id1, "?")
-        s2 = scores_by_id.get(id2, "?")
+        score_str = ""
+        winner_idx = None
+        if m.get("opponents") and results:
+            ids = [o.get("opponent", {}).get("id") for o in m.get("opponents", [])]
+            parts = []
+            for i, tid in enumerate(ids):
+                s = scores.get(tid, "?")
+                if tid is not None and tid == winner_id:
+                    winner_idx = i
+                parts.append(str(s))
+            score_str = " : ".join(parts)
 
-        verdict = ""
-        if isinstance(s1, int) and isinstance(s2, int):
-            if s1 > s2:
-                verdict = "победа — {}".format(name1)
-            elif s2 > s1:
-                verdict = "победа — {}".format(name2)
-            else:
-                verdict = "ничья"
-
-        begin = m.get("begin_at") or m.get("original_scheduled_at")
-        when_str = "время неизвестно"
+        begin = m.get("begin_at")
+        when_str = ""
         if begin:
-            try:
-                when = datetime.fromisoformat(begin.replace("Z", "+00:00"))
-                when_str = when.astimezone(TZ).strftime("%d.%m %H:%M")
-            except ValueError:
-                pass
+            when = datetime.fromisoformat(begin.replace("Z", "+00:00")).astimezone(TZ)
+            when_str = f"\n🕒 Матч сыгран: {when.strftime('%d.%m %H:%M')} МСК"
 
-        line = "• {} — {} {} : {} {}".format(when_str, name1, s1, s2, name2)
-        if verdict:
-            line = line + " (🏆 {})".format(verdict)
+        # Заголовок со звёздочкой у победителя
+        title = f"{names[0]} vs {names[1]}"
+        if score_str:
+            title = f"{names[0]} {score_str} {names[1]}"
+        if winner_idx is not None:
+            title = f"🏆 **{title}**"
 
-        by_tournament.setdefault(title, []).append(line)
+        embed = {
+            "title": title,
+            "description": f"🎯 {tour}{when_str}",
+            "color": 0x57F287 if winner_idx is not None else 0x5865F2,
+        }
+        # Логотип победителя — большая картинка справа
+        if winner_idx is not None and len(logos) > winner_idx and logos[winner_idx]:
+            embed["thumbnail"] = {"url": logos[winner_idx]}
+        elif logos and logos[0]:
+            embed["thumbnail"] = {"url": logos[0]}
+        # Логотип второй команды — иконка внизу
+        if len(logos) > 1 and logos[1]:
+            embed["footer"] = {"text": names[1], "icon_url": logos[1]}
 
-    lines = ["📊 Итоги матчей CS2 за последние {} ч:".format(HOURS_BACK)]
-    for title, results in by_tournament.items():
-        lines.append("")
-        lines.append("🎯 {}".format(title))
-        lines.extend(results)
-    return "\n".join(lines)
+        embeds.append(embed)
+    return embeds
 
 
-def send(text):
-    chunks = [text[i:i + 1990] for i in range(0, len(text), 1990)]
-    for chunk in chunks:
-        r = requests.post(WEBHOOK_URL, json={"content": chunk}, timeout=30)
+def send(embeds):
+    # Discord принимает максимум 10 embeds в одном сообщении
+    for i in range(0, len(embeds), 10):
+        r = requests.post(WEBHOOK_URL, json={"embeds": embeds[i:i + 10]}, timeout=30)
         r.raise_for_status()
 
 
@@ -145,22 +146,24 @@ def job():
         log.error("Нет WEBHOOK_URL или PANDASCORE_TOKEN — проверь секреты!")
         sys.exit(1)
 
-    log.info("Длина ключа после очистки: %d", len(API_KEY))
-    log.info("Вебхук: начинается с %s..., длина %d", WEBHOOK_URL[:12], len(WEBHOOK_URL))
-    matches = fetch_past_matches()
+    try:
+        matches = fetch_past_matches()
+        log.info("Получено завершённых матчей от API: %d", len(matches))
+        seen = load_seen()
 
-    log.info("Получено матчей от API: %d", len(matches))
+        match_ids = {match_key(m) for m in matches}
+        new = match_ids - seen
+        if not new:
+            log.info("Новых завершённых матчей нет")
+            return
 
-    seen = load_seen()
-    new = [m for m in matches if match_key(m) not in seen]
-
-    if not new:
-        log.info("Новых завершённых матчей нет")
-        return
-
-    send(build_results_message(new))
-    save_seen(seen | {match_key(m) for m in new})
-    log.info("Опубликовано итогов: %d", len(new))
+        fresh = [m for m in matches if match_key(m) in new]
+        send(build_embeds(fresh))
+        save_seen(seen | new)
+        log.info("Отправлено в Discord: %d итогов", len(new))
+    except Exception:
+        log.exception("Ошибка в цикле")
+        sys.exit(1)
 
 
 if __name__ == "__main__":

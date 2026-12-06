@@ -21,7 +21,7 @@ def _clean_url(raw):
 API_KEY = _clean(os.getenv("PANDASCORE_TOKEN", ""))
 WEBHOOK_URL = _clean_url(os.getenv("WEBHOOK_URL", ""))
 
-SEEN_FILE = "seen_tournaments_discord.json"   # история уже отправленных турниров
+SEEN_FILE = "seen_tournaments_discord.json"   # история уже отправленных матчей
 TZ = timezone(timedelta(hours=3))             # часовой пояс сообщений (МСК)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
@@ -41,11 +41,15 @@ def save_seen(seen):
         json.dump(sorted(seen), f)
 
 
-def tournament_key(m):
-    """Уникальный ключ турнира: id лиги + id серии."""
-    league_id = (m.get("league") or {}).get("id")
-    serie_id = (m.get("serie") or {}).get("id")
-    return f"{league_id}_{serie_id}"
+def match_key(m):
+    """Уникальный ключ матча: id матча, с запасным вариантом."""
+    if m.get("id") is not None:
+        return f"m_{m['id']}"
+    begin = m.get("begin_at") or ""
+    names = "-".join(
+        (o.get("opponent") or {}).get("name", "TBD") for o in m.get("opponents", [])
+    )
+    return f"raw_{begin}_{names}"
 
 
 def fetch_upcoming_matches():
@@ -85,7 +89,7 @@ def build_message(matches):
 
         by_tournament.setdefault(title, []).append(f"  • {when_str} — {teams}")
 
-    lines = ["🏆 Ближайшие матчи CS2:"]
+    lines = ["🏆 Новые матчи CS2:"]
     for title, games in sorted(by_tournament.items()):
         lines.append("")
         lines.append(f"🎯 {title}")
@@ -106,7 +110,7 @@ def job():
         log.error("Нет WEBHOOK_URL или PANDASCORE_TOKEN — проверь секреты!")
         sys.exit(1)
 
-    log.info("Длина ключа после очистки: %d", len(API_KEY))  # ← см. пояснение ниже
+    log.info("Длина ключа после очистки: %d", len(API_KEY))
     log.info("Вебхук: начинается с %s..., длина %d", WEBHOOK_URL[:12], len(WEBHOOK_URL))
 
     try:
@@ -114,16 +118,16 @@ def job():
         log.info("Получено матчей от API: %d", len(matches))
         seen = load_seen()
 
-        tour_ids = {tournament_key(m) for m in matches}
-        new = tour_ids - seen
+        match_ids = {match_key(m) for m in matches}
+        new = match_ids - seen
         if not new:
-            log.info("Новых турниров нет")
+            log.info("Новых матчей нет")
             return
 
-        fresh = [m for m in matches if tournament_key(m) in new]
+        fresh = [m for m in matches if match_key(m) in new]
         send(build_message(fresh))
         save_seen(seen | new)
-        log.info("Отправлено в Discord: %d новых турниров", len(new))
+        log.info("Отправлено в Discord: %d новых матчей", len(new))
     except Exception:
         log.exception("Ошибка в цикле")
         sys.exit(1)

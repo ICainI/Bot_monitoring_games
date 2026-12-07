@@ -8,7 +8,7 @@ import requests
 
 SEEN_FILE = "seen_steam.json"
 
-# Новые диапазоны: 100, 80, 50, 0
+# Диапазоны скидок по твоим каналам: 100, 80, 50, 0
 TIER_LEVELS = [100, 80, 50, 0]
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
@@ -64,7 +64,7 @@ def fetch_specials():
     )
     r.raise_for_status()
     data = r.json()
-    return (data.get("specials") or {}).get("items", )
+    return (data.get("specials") or {}).get("items", [])
 
 
 def fetch_details(appid):
@@ -80,7 +80,7 @@ def fetch_details(appid):
         data = r.json()
         info = (data.get(str(appid)) or {}).get("data") or {}
         description = info.get("short_description", "")
-        genres = ", ".join(g.get("description", "") for g in info.get("genres", ))
+        genres = ", ".join(g.get("description", "") for g in info.get("genres", []))
         image = info.get("header_image", "")
         return description, genres, image
     except Exception:
@@ -98,7 +98,7 @@ def fmt_price(cents):
 
 
 def build_embeds(items):
-    embeds = 
+    embeds = []
     for it in items:
         appid = it.get("id")
         name = it.get("name", "Без названия")
@@ -107,7 +107,7 @@ def build_embeds(items):
         original = fmt_price(it.get("original_price"))
 
         description, genres, image = fetch_details(appid)
-        time.sleep(1)  # Вежливая пауза
+        time.sleep(1)  # Вежливая пауза, чтобы Steam не ругался на частые запросы
 
         desc = description or "Описание недоступно"
         if len(desc) > 300:
@@ -163,7 +163,7 @@ def job():
         if key in seen:
             continue
         seen.add(key)
-        by_tier.setdefault(level, ).append(it)
+        by_tier.setdefault(level, []).append(it)
 
     total = 0
     for level in TIER_LEVELS:

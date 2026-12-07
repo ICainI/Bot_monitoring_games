@@ -1,6 +1,7 @@
 import json
 import logging
 import os
+import re
 import sys
 import time
 from datetime import datetime, timezone, timedelta
@@ -9,35 +10,43 @@ import requests
 
 SEEN_FILE = "seen_steam.json"
 
-# Сколько запусков подряд игру может не быть в списке скидок, прежде чем
-# бот решит, что скидку убрали (защита от дрожания списка Steam)
-MISS_LIMIT = 6
+MISS_LIMIT = 6           # пропусков подряд до удаления из истории (при запуске раз в 30 минут — 3 часа буфера)
+MAX_NEW_PER_RUN = 60     # сколько НОВЫХ игр отправляем за один запуск (защита от завала каналов)
+MAX_SEARCH_PAGES = 200   # максимум страниц поиска со скидками (по 50 игр на страницу)
+PAGE_SIZE = 50
 
 # Диапазоны скидок по твоим каналам: 100, 80, 50, 0
 TIER_LEVELS = [100, 80, 50, 0]
 
 TZ = timezone(timedelta(hours=3))  # часовой пояс сообщений (МСК)
 
+HEADERS = {"User-Agent": "Mozilla/5.0 (bot)"}
+SEARCH_URL = "https://store.steampowered.com/search/results/"
+APPDETAILS_URL = "https://store.steampowered.com/api/appdetails"
+
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
 log = logging.getLogger("steam_discount_bot")
 
 
 def tier_of(discount_percent):
-    """
-    Определяет уровень скидки по твоим каналам:
-    100 -> 100
-    80-99 -> 80
-    50-79 -> 50
-    0-49 -> 0
-    """
+    """100 -> 100; 80-99 -> 80; 50-79 -> 50; 0-49 -> 0"""
     if discount_percent == 100:
         return 100
     elif discount_percent >= 80:
         return 80
     elif discount_percent >= 50:
         return 50
-    else:
-        return 0
+    return 0
+
+
+def tier_label(level):
+    if level == 100:
+        return "100%"
+    elif level == 80:
+        return "80–99%"
+    elif level == 50:
+        return "50–79%"
+    return "0–49%"
 
 
 def load_webhooks():
@@ -51,8 +60,8 @@ def load_webhooks():
 
 def load_seen():
     """
-    Возвращает словарь: appid -> {"tier": уровень, "misses": пропуск_подряд}.
-    Поддерживает и старый формат (список строк "ид_уровень") — конвертирует сам.
+    Словарь: appid -> {"tier": уровень, "misses": пропуск_подряд}.
+    Старый формат (список строк "ид_уровень") конвертируется автоматически.
     """
     try:
         with open(SEEN_FILE, encoding="utf-8") as f:
@@ -63,7 +72,6 @@ def load_seen():
 
     seen = {}
     if isinstance(data, list):
-        # Старый формат: ["720_50", "570_80", ...] — конвертируем
         for key in data:
             try:
                 appid, level = str(key).rsplit("_", 1)
@@ -83,38 +91,80 @@ def save_seen(seen):
         json.dump(seen, f, ensure_ascii=False)
 
 
-def fetch_specials():
-    r = requests.get(
-        "https://store.steampowered.com/api/featuredcategories",
-        params={"cc": "ru", "l": "russian"},
-        headers={"User-Agent": "Mozilla/5.0 (bot)"},
-        timeout=30,
-    )
-    r.raise_for_status()
-    data = r.json()
-    return (data.get("specials") or {}).get("items", [])
+def fetch_specials_appids():
+    """
+    Листает поиск Steam с фильтром «только со скидками» и собирает appid.
+    Возвращает список уникальных appid (в порядке появления).
+    """
+    appids = []
+    total = None
+    start = 0
+    while True:
+        params = {
+            "query": "",
+            "start": start,
+            "count": PAGE_SIZE,
+            "specials": 1,
+            "infinite": 1,
+            "cc": "ru",
+            "l": "russian",
+        }
+        r = requests.get(SEARCH_URL, params=params, headers=HEADERS, timeout=30)
+        r.raise_for_status()
+        data = r.json()
+        if not data.get("success"):
+            log.warning("Поиск вернул success != 1, остановка на странице %d", start // PAGE_SIZE + 1)
+            break
+        html = data.get("results_html", "")
+        found = re.findall(r'data-ds-appid="(\d+)"', html)
+        if not found:
+            break
+        appids.extend(found)
+        if total is None:
+            total = int(data.get("total_count", 0))
+            log.info("Всего игр со скидками в поиске Steam: %d", total)
+        start += PAGE_SIZE
+        if total and start >= min(total, MAX_SEARCH_PAGES * PAGE_SIZE):
+            break
+        time.sleep(0.3)  # пауза между страницами поиска
+    return list(dict.fromkeys(appids))
 
 
 def fetch_details(appid):
-    """Описание, жанры, картинка и дата окончания скидки из Steam."""
+    """
+    Полные данные игры из appdetails: название, описание, жанры, картинка,
+    цены, процент скидки и дата её окончания. None — если скидки нет или ошибка.
+    """
     try:
         r = requests.get(
-            "https://store.steampowered.com/api/appdetails",
+            APPDETAILS_URL,
             params={"appids": appid, "cc": "ru", "l": "russian"},
-            headers={"User-Agent": "Mozilla/5.0 (bot)"},
+            headers=HEADERS,
             timeout=30,
         )
         r.raise_for_status()
         data = r.json()
-        info = (data.get(str(appid)) or {}).get("data") or {}
-        description = info.get("short_description", "")
-        genres = ", ".join(g.get("description", "") for g in info.get("genres", []))
-        image = info.get("header_image", "")
-        expiration = (info.get("price_overview") or {}).get("discount_expiration")
-        return description, genres, image, expiration
+        info = data.get(str(appid)) or {}
+        if not info.get("success"):
+            return None
+        info = info.get("data") or {}
+        po = info.get("price_overview") or {}
+        discount = int(po.get("discount_percent", 0) or 0)
+        if discount <= 0:
+            return None  # по факту без скидки
+        return {
+            "name": info.get("name", "Без названия"),
+            "description": info.get("short_description", ""),
+            "genres": ", ".join(g.get("description", "") for g in info.get("genres", [])),
+            "image": info.get("header_image", ""),
+            "expiration": po.get("discount_expiration"),
+            "discount": discount,
+            "initial": po.get("initial"),
+            "final": po.get("final"),
+        }
     except Exception:
         log.warning("Не удалось получить детали игры %s", appid)
-        return "", "", "", None
+        return None
 
 
 def fmt_price(cents):
@@ -127,7 +177,6 @@ def fmt_price(cents):
 
 
 def fmt_expiration(expiration):
-    """Дата окончания скидки в МСК или None."""
     if not expiration:
         return None
     try:
@@ -137,60 +186,38 @@ def fmt_expiration(expiration):
         return None
 
 
-def build_embeds(items):
-    embeds = []
-    for it in items:
-        appid = it.get("id")
-        name = it.get("name", "Без названия")
-        discount = it.get("discount_percent", 0)
-        final = fmt_price(it.get("final_price"))
-        original = fmt_price(it.get("original_price"))
+def build_embed(appid, d):
+    parts = [f"~~{fmt_price(d['initial'])}~~ **{fmt_price(d['final'])}**  •  скидка **-{d['discount']}%**"]
 
-        description, genres, image, expiration = fetch_details(appid)
-        time.sleep(1)  # Вежливая пауза, чтобы Steam не ругался на частые запросы
+    ends = fmt_expiration(d["expiration"])
+    if ends:
+        parts.append(f"⏳ Скидка действует до: **{ends}**")
 
-        desc = description or "Описание недоступно"
-        if len(desc) > 300:
-            desc = desc[:297].rstrip() + "…"
+    if d["genres"]:
+        parts.append(f"🎮 Жанры: {d['genres']}")
 
-        parts = [f"~~{original}~~ **{final}**  •  скидка **-{discount}%**"]
+    desc = d["description"] or "Описание недоступно"
+    if len(desc) > 300:
+        desc = desc[:297].rstrip() + "…"
+    parts.append(f"\n{desc}")
+    parts.append(f"\n🔗 https://store.steampowered.com/app/{appid}/")
 
-        ends = fmt_expiration(expiration)
-        if ends:
-            parts.append(f"⏳ Скидка действует до: **{ends}**")
-
-        if genres:
-            parts.append(f"🎮 Жанры: {genres}")
-        parts.append(f"\n{desc}")
-        parts.append(f"\n🔗 https://store.steampowered.com/app/{appid}/")
-
-        embed = {
-            "title": name,
-            "url": f"https://store.steampowered.com/app/{appid}/",
-            "description": "\n".join(parts),
-            "color": max(0, 0x57F287 - discount * 1200) % 0xFFFFFF,
-            "footer": {"text": "Steam"},
-        }
-        if image:
-            embed["image"] = {"url": image}
-        embeds.append(embed)
-    return embeds
+    embed = {
+        "title": d["name"],
+        "url": f"https://store.steampowered.com/app/{appid}/",
+        "description": "\n".join(parts),
+        "color": max(0, 0x57F287 - d["discount"] * 1200) % 0xFFFFFF,
+        "footer": {"text": "Steam"},
+    }
+    if d["image"]:
+        embed["image"] = {"url": d["image"]}
+    return embed
 
 
 def send(webhook_url, embeds):
     for i in range(0, len(embeds), 10):
         r = requests.post(webhook_url, json={"embeds": embeds[i:i + 10]}, timeout=30)
         r.raise_for_status()
-
-
-def tier_label(level):
-    if level == 100:
-        return "100%"
-    elif level == 80:
-        return "80–99%"
-    elif level == 50:
-        return "50–79%"
-    return "0–49%"
 
 
 def job():
@@ -200,39 +227,16 @@ def job():
         sys.exit(1)
 
     try:
-        specials = fetch_specials()
-        log.info("Получено игр со скидкой: %d", len(specials))
+        appids = fetch_specials_appids()
+        log.info("Уникальных игр со скидкой найдено: %d", len(appids))
     except Exception:
         log.exception("Не удалось получить список скидок")
         sys.exit(1)
 
     seen = load_seen()
-    current_ids = set()
-    by_tier = {}
+    current_ids = set(appids)
 
-    for it in specials:
-        if it.get("discount_percent") is None:
-            continue
-        level = tier_of(it["discount_percent"])
-        if level not in webhooks:
-            continue
-        appid = str(it.get("id"))
-        current_ids.add(appid)
-
-        old = seen.get(appid)
-        if old and old.get("tier") == level:
-            # Игра уже отправлялась с этим же уровнем скидки — сбрасываем счётчик пропусков
-            old["misses"] = 0
-            continue
-
-        # Новая игра ИЛИ скидка вернулась (или сменился уровень) — отправляем
-        if old:
-            log.info("Скидка вернулась/изменилась: %s (была уровень %s, стала %s)",
-                     appid, old.get("tier"), level)
-        seen[appid] = {"tier": level, "misses": 0}
-        by_tier.setdefault(level, []).append(it)
-
-    # Игры, пропавшие из списка скидок: копим пропуски и удаляем из истории
+    # Игры, пропавшие из поиска: копим пропуски, потом удаляем из истории
     removed = 0
     for appid in list(seen.keys()):
         if appid not in current_ids:
@@ -243,19 +247,43 @@ def job():
     if removed:
         log.info("Игр со снятой скидкой удалено из истории: %d", removed)
 
+    new_items = [a for a in appids if a not in seen]
+    log.info("Новых игр к проверке: %d (лимит на запуск: %d)", len(new_items), MAX_NEW_PER_RUN)
+
+    by_tier = {}
+    checked = 0
+    for appid in new_items:
+        if checked >= MAX_NEW_PER_RUN:
+            break
+        details = fetch_details(appid)
+        time.sleep(1)  # вежливая пауза, чтобы Steam не ограничил запросы
+        if details is None:
+            continue  # не помечаем как seen — попробуем в следующий раз
+        checked += 1
+        level = tier_of(details["discount"])
+        if level not in webhooks:
+            seen[appid] = {"tier": level, "misses": 0}  # канал не настроен — просто помечаем
+            continue
+        by_tier.setdefault(level, []).append((appid, details))
+
+    # Отправляем: в каждой корзине сначала самые глубокие скидки
     total = 0
     for level in TIER_LEVELS:
         items = by_tier.get(level)
         if not items:
             continue
-        label = tier_label(level)
-        log.info("Отправляю %d игр в корзину %s", len(items), label)
-        send(webhooks[level], build_embeds(items))
+        items.sort(key=lambda x: x[1]["discount"], reverse=True)
+        log.info("Отправляю %d игр в канал %s", len(items), tier_label(level))
+        send(webhooks[level], [build_embed(appid, d) for appid, d in items])
+        for appid, d in items:
+            seen[appid] = {"tier": level, "misses": 0}
         total += len(items)
 
-    # Сохраняем всегда: меняются не только новые игры, но и счётчики пропусков
     save_seen(seen)
-    log.info("Отправлено всего: %d игр", total)
+    if total:
+        log.info("Отправлено всего: %d игр", total)
+    else:
+        log.info("Новых скидок нет (остались в очереди на следующий запуск)")
 
 
 if __name__ == "__main__":

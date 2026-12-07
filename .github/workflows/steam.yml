@@ -17,11 +17,25 @@ jobs:
         with:
           python-version: "3.11"
       - run: pip install requests
+      
+      # Защита: создаем пустой seen_steam.json, если его нет
+      - name: Ensure history file exists
+        run: |
+          if [ ! -f seen_steam.json ]; then
+            echo "" > seen_steam.json
+            git add seen_steam.json
+            git config user.name "github-actions"
+            git config user.email "github-actions@github.com"
+            git commit -m "init seen_steam.json" || true
+            git push
+          fi
+
       - run: python bot_steam_discounts.py
+      
       - name: Commit seen file
         run: |
           git config user.name "github-actions"
           git config user.email "github-actions@github.com"
           git add seen_steam.json
-          git diff --cached --quiet || git commit -m "обновил историю скидок steam"
-          git push
+          # Коммитим только если есть изменения
+          git diff --cached --quiet || git commit -m "обновил историю скидок steam" && git push

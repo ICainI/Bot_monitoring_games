@@ -94,7 +94,8 @@ def save_seen(seen):
 def fetch_specials_appids():
     """
     Листает поиск Steam с фильтром «только со скидками» и собирает appid.
-    Возвращает список уникальных appid (в порядке появления).
+    При упоре в лимит Steam (429) ждёт и повторяет; если лимит не отпустил —
+    возвращает то, что успел собрать, без падения.
     """
     appids = []
     total = None
@@ -109,12 +110,31 @@ def fetch_specials_appids():
             "cc": "ru",
             "l": "russian",
         }
-        r = requests.get(SEARCH_URL, params=params, headers=HEADERS, timeout=30)
-        r.raise_for_status()
-        data = r.json()
+
+        data = None
+        for attempt in range(4):  # до 4 попыток на страницу
+            try:
+                r = requests.get(SEARCH_URL, params=params, headers=HEADERS, timeout=30)
+                if r.status_code == 429:
+                    wait = 20 * (attempt + 1)  # 20, 40, 60, 80 секунд
+                    log.warning("Steam вернул 429, жду %d сек (попытка %d/4)", wait, attempt + 1)
+                    time.sleep(wait)
+                    continue
+                r.raise_for_status()
+                data = r.json()
+                break
+            except requests.RequestException as e:
+                log.warning("Ошибка запроса поиска: %s (попытка %d/4)", e, attempt + 1)
+                time.sleep(10 * (attempt + 1))
+
+        if data is None:
+            log.warning("Страница %d так и не получена — работаю с уже собранными %d играми",
+                        start // PAGE_SIZE + 1, len(appids))
+            break
         if not data.get("success"):
             log.warning("Поиск вернул success != 1, остановка на странице %d", start // PAGE_SIZE + 1)
             break
+
         html = data.get("results_html", "")
         found = re.findall(r'data-ds-appid="(\d+)"', html)
         if not found:
@@ -123,10 +143,12 @@ def fetch_specials_appids():
         if total is None:
             total = int(data.get("total_count", 0))
             log.info("Всего игр со скидками в поиске Steam: %d", total)
+
         start += PAGE_SIZE
         if total and start >= min(total, MAX_SEARCH_PAGES * PAGE_SIZE):
             break
-        time.sleep(0.3)  # пауза между страницами поиска
+        time.sleep(3)  # пауза между страницами поиска — защита от 429
+
     return list(dict.fromkeys(appids))
 
 
@@ -232,6 +254,10 @@ def job():
     except Exception:
         log.exception("Не удалось получить список скидок")
         sys.exit(1)
+
+    if not appids:
+        log.info("Список пуст — пропуск запуска")
+        return
 
     seen = load_seen()
     current_ids = set(appids)

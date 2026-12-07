@@ -2,17 +2,24 @@ name: Steam discounts
 
 on:
   schedule:
-    - cron: "0 * * * *"
+    - cron: "*/30 * * * *"   # каждые 30 минут
   workflow_dispatch:
 
 permissions:
   contents: write
+
+# Запрещаем параллельные запуски: иначе два прогона одновременно
+# перезапишут seen_steam.json и в git push случится конфликт
+concurrency:
+  group: steam-discounts
+  cancel-in-progress: false
 
 jobs:
   run:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
@@ -21,10 +28,10 @@ jobs:
       - name: Ensure history file exists
         run: |
           if [ ! -f seen_steam.json ]; then
-            echo "[]" > seen_steam.json
-            git add seen_steam.json
+            echo '{}' > seen_steam.json
             git config user.name "github-actions"
             git config user.email "github-actions@github.com"
+            git add seen_steam.json
             git commit -m "init seen_steam.json" || true
             git push
           fi

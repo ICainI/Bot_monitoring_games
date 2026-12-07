@@ -3,6 +3,7 @@ import logging
 import os
 import sys
 import time
+from datetime import datetime, timezone, timedelta
 
 import requests
 
@@ -10,6 +11,8 @@ SEEN_FILE = "seen_steam.json"
 
 # Диапазоны скидок по твоим каналам: 100, 80, 50, 0
 TIER_LEVELS = [100, 80, 50, 0]
+
+TZ = timezone(timedelta(hours=3))  # часовой пояс сообщений (МСК)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
 log = logging.getLogger("steam_discount_bot")
@@ -68,7 +71,7 @@ def fetch_specials():
 
 
 def fetch_details(appid):
-    """Описание, жанры и картинка игры из Steam."""
+    """Описание, жанры, картинка и дата окончания скидки из Steam."""
     try:
         r = requests.get(
             "https://store.steampowered.com/api/appdetails",
@@ -82,10 +85,11 @@ def fetch_details(appid):
         description = info.get("short_description", "")
         genres = ", ".join(g.get("description", "") for g in info.get("genres", []))
         image = info.get("header_image", "")
-        return description, genres, image
+        expiration = (info.get("price_overview") or {}).get("discount_expiration")
+        return description, genres, image, expiration
     except Exception:
         log.warning("Не удалось получить детали игры %s", appid)
-        return "", "", ""
+        return "", "", "", None
 
 
 def fmt_price(cents):
@@ -97,6 +101,17 @@ def fmt_price(cents):
     return f"{rub:.0f} ₽"
 
 
+def fmt_expiration(expiration):
+    """Дата окончания скидки в МСК или None."""
+    if not expiration:
+        return None
+    try:
+        dt = datetime.fromtimestamp(int(expiration), tz=timezone.utc).astimezone(TZ)
+        return dt.strftime("%d.%m.%Y %H:%M МСК")
+    except (ValueError, TypeError, OSError):
+        return None
+
+
 def build_embeds(items):
     embeds = []
     for it in items:
@@ -106,7 +121,7 @@ def build_embeds(items):
         final = fmt_price(it.get("final_price"))
         original = fmt_price(it.get("original_price"))
 
-        description, genres, image = fetch_details(appid)
+        description, genres, image, expiration = fetch_details(appid)
         time.sleep(1)  # Вежливая пауза, чтобы Steam не ругался на частые запросы
 
         desc = description or "Описание недоступно"
@@ -114,6 +129,11 @@ def build_embeds(items):
             desc = desc[:297].rstrip() + "…"
 
         parts = [f"~~{original}~~ **{final}**  •  скидка **-{discount}%**"]
+
+        ends = fmt_expiration(expiration)
+        if ends:
+            parts.append(f"⏳ Скидка действует до: **{ends}**")
+
         if genres:
             parts.append(f"🎮 Жанры: {genres}")
         parts.append(f"\n{desc}")

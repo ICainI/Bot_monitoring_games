@@ -19,7 +19,9 @@ PAGE_SIZE = 50
 MIN_REVIEWS_SEND = 10    # меньше отзывов — игра уходит в конец списка
 SKIP_LOW_REVIEWS = False # True = такие игры вообще не отправлять
 ENDING_HOURS = 48        # скидка кончается в пределах N часов — «горящая», буст
-FRESH_HOURS = 24         # скидка появилась в пределах N часов — «новая», буст
+
+MIN_PLAYERS = 10         # меньше играющих сейчас — игру НЕ отправляем
+ONLINE_RETRY_LIMIT = 16  # перепроверок онлайна до исключения (16 прогонов ≈ 8 часов)
 
 # Диапазоны скидок по твоим каналам: 100, 80, 50, 0
 TIER_LEVELS = [100, 80, 50, 0]
@@ -40,6 +42,11 @@ MONTHS_RU = {
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
 log = logging.getLogger("steam_discount_bot")
+
+# Специальные tier-метки в истории:
+# -1 — не игра (DLC, саундтрек, набор) — не отправляем
+# -2 — мало онлайна, перепроверяем при следующих запусках
+# -3 — исключена: бесплатная без цены или онлайн так и не вырос — не отправляем
 
 
 def tier_of(discount_percent):
@@ -74,7 +81,7 @@ def load_webhooks():
 
 def load_seen():
     """
-    Словарь: appid -> {"tier": уровень, "misses": пропуск_подряд, "since": появление_скидки}.
+    Словарь: appid -> {"tier", "misses", "since", "online_fails"}.
     Старый формат (список строк "ид_уровень") конвертируется автоматически.
     """
     try:
@@ -90,7 +97,7 @@ def load_seen():
         for key in data:
             try:
                 appid, level = str(key).rsplit("_", 1)
-                seen[str(appid)] = {"tier": int(level), "misses": 0, "since": now}
+                seen[str(appid)] = {"tier": int(level), "misses": 0, "since": now, "online_fails": 0}
             except ValueError:
                 continue
         log.info("Старый формат seen-файла конвертирован: %d записей", len(seen))
@@ -101,6 +108,7 @@ def load_seen():
                     "tier": int(val["tier"]),
                     "misses": int(val.get("misses", 0)),
                     "since": float(val.get("since", now)),
+                    "online_fails": int(val.get("online_fails", 0)),
                 }
     return seen
 
@@ -171,6 +179,17 @@ def fetch_specials_appids():
     return list(dict.fromkeys(appids))
 
 
+def fetch_players(appid):
+    """Сколько людей играют сейчас. None при ошибке."""
+    try:
+        r = requests.get(PLAYERS_URL, params={"appid": appid}, headers=HEADERS, timeout=30)
+        r.raise_for_status()
+        return int(r.json().get("response", {}).get("player_count", 0) or 0)
+    except Exception:
+        log.warning("Не удалось получить онлайн игры %s", appid)
+        return None
+
+
 def fetch_reviews(appid):
     """(доля_положительных, всего_отзывов) или (None, 0)."""
     try:
@@ -192,17 +211,6 @@ def fetch_reviews(appid):
         return None, 0
 
 
-def fetch_players(appid):
-    """Сколько людей играют сейчас. None при ошибке."""
-    try:
-        r = requests.get(PLAYERS_URL, params={"appid": appid}, headers=HEADERS, timeout=30)
-        r.raise_for_status()
-        return int(r.json().get("response", {}).get("player_count", 0) or 0)
-    except Exception:
-        log.warning("Не удалось получить онлайн игры %s", appid)
-        return None
-
-
 def parse_release_date(date_str, coming_soon):
     """Русскую дату Steam ('8 окт. 2024') в timestamp или None."""
     if coming_soon or not date_str:
@@ -221,10 +229,11 @@ def parse_release_date(date_str, coming_soon):
         return None
 
 
-def fetch_details(appid):
+def fetch_details(appid, players=None):
     """
     Полные данные игры: тип, название, описание, жанры, картинка, цены, скидка,
     окончание скидки, дата релиза, число достижений. None — если скидки нет.
+    players — уже полученный онлайн (чтобы не запрашивать повторно).
     """
     try:
         r = requests.get(
@@ -251,8 +260,8 @@ def fetch_details(appid):
 
         release = info.get("release_date") or {}
         pos_ratio, total_reviews = fetch_reviews(appid)
-        players = fetch_players(appid)
-        achievements = int((info.get("achievements") or {}).get("total", 0) or 0)
+        if players is None:
+            players = fetch_players(appid)
 
         return {
             "type": "game",
@@ -267,7 +276,7 @@ def fetch_details(appid):
             "pos_ratio": pos_ratio,
             "total_reviews": total_reviews,
             "players": players,
-            "achievements": achievements,
+            "achievements": int((info.get("achievements") or {}).get("total", 0) or 0),
             "release_ts": parse_release_date(release.get("date", ""), release.get("coming_soon", False)),
             "coming_soon": release.get("coming_soon", False),
         }
@@ -295,17 +304,17 @@ def review_label(ratio, total):
 
 def compute_score(d, since_ts, now_ts):
     """
-    Оценка игры 0–100 из восьми факторов:
-    скидка (25), отзывы (25, с поправкой на число отзывов),
-    цена (20, дешевле — выше), онлайн (10), свежесть релиза (10),
-    свежесть скидки (5), горящая скидка (8), достижения (5).
+    Оценка игры 0–100:
+    скидка (25), отзывы (25, с поправкой на число отзывов), цена (20),
+    онлайн (10), свежесть релиза (10), свежесть скидки (5),
+    горящая скидка (8), достижения (5).
     """
     score = d["discount"] / 100.0 * 25.0
 
     total = d["total_reviews"]
     pos_ratio = d["pos_ratio"]
     if total and pos_ratio is not None:
-        bayes = (pos_ratio * total + 10 * 0.5) / (total + 10)  # IMDb-поправка: 10 «виртуальных» отзывов 50/50
+        bayes = (pos_ratio * total + 10 * 0.5) / (total + 10)  # IMDb-поправка
     else:
         bayes = 0.5
     score += bayes * 25.0
@@ -416,20 +425,14 @@ def send(webhook_url, embeds):
 
 def sort_key(item):
     """
-    Группы в порядке приоритета:
-    0 — бесплатные (100% скидка или нулевая цена) — всегда первыми;
-    1 — обычные игры;
-    2 — пустышки (меньше MIN_REVIEWS_SEND отзывов) — всегда в конце.
-    Внутри группы — по убыванию оценки.
+    Группы: 0 — обычные игры; 1 — пустышки (меньше MIN_REVIEWS_SEND отзывов) — всегда в конце.
+    Внутри группы — по убыванию оценки бота.
     """
     appid, (d, score) = item
-    final = d["final"] / 100.0 if d["final"] is not None else None
-    if final is None or final == 0 or d["discount"] == 100:
-        group = 0
-    elif (d["total_reviews"] or 0) < MIN_REVIEWS_SEND:
-        group = 2
-    else:
+    if (d["total_reviews"] or 0) < MIN_REVIEWS_SEND:
         group = 1
+    else:
+        group = 0
     return (group, -score)
 
 
@@ -465,35 +468,66 @@ def job():
     if removed:
         log.info("Игр со снятой скидкой удалено из истории: %d", removed)
 
+    # Кандидаты: новые игры + те, у кого мало онлайна (перепроверяем)
+    retry_ids = [a for a, v in seen.items() if v["tier"] == -2]
     new_items = [a for a in appids if a not in seen]
-    log.info("Новых игр к проверке: %d (лимит на запуск: %d)", len(new_items), MAX_NEW_PER_RUN)
+    log.info("Новых игр к проверке: %d, перепроверка онлайна: %d (лимит новых: %d)",
+             len(new_items), len(retry_ids), MAX_NEW_PER_RUN)
 
     by_tier = {}
     checked = 0
-    for appid in new_items:
+    skipped_online = 0
+    skipped_free = 0
+    for appid in new_items + retry_ids:
         if checked >= MAX_NEW_PER_RUN:
             break
-        details = fetch_details(appid)
+
+        # Быстрая проверка онлайна ДО дорогих запросов
+        players = fetch_players(appid)
+        time.sleep(0.5)
+        if players is None or players < MIN_PLAYERS:
+            entry = seen.get(appid) or {"tier": -2, "misses": 0, "since": now_ts}
+            entry["tier"] = -2
+            entry["online_fails"] = entry.get("online_fails", 0) + 1
+            if entry["online_fails"] >= ONLINE_RETRY_LIMIT:
+                # Перепроверки кончились — помечаем как исключённую, больше не дёргаем
+                entry["tier"] = -3
+                skipped_online += 1
+                log.info("Онлайн мал и не вырос (%s: %s) — больше не проверяю", appid, players)
+            seen[appid] = entry
+            continue
+
+        details = fetch_details(appid, players=players)
         time.sleep(1)
         if details is None:
             continue  # не помечаем как seen — попробуем в следующий раз
 
-        # Не-игры (DLC, саундтреки, наборы) — помечаем и не отправляем
         if details.get("type") != "game":
-            seen[appid] = {"tier": -1, "misses": 0, "since": now_ts}
+            seen[appid] = {"tier": -1, "misses": 0, "since": now_ts, "online_fails": 0}
+            continue
+
+        # Бесплатные без цены (free-to-play, промо без прайса) — не отправляем.
+        # Скидка 100% отправляется: цена у неё есть (была initial, стала 0).
+        if details["final"] is None or (details["final"] == 0 and details["discount"] != 100):
+            seen[appid] = {"tier": -3, "misses": 0, "since": now_ts, "online_fails": 0}
+            skipped_free += 1
             continue
 
         checked += 1
         level = tier_of(details["discount"])
         if level not in webhooks:
-            seen[appid] = {"tier": level, "misses": 0, "since": now_ts}
+            seen[appid] = {"tier": level, "misses": 0, "since": now_ts, "online_fails": 0}
             continue
 
         score = compute_score(details, seen.get(appid, {}).get("since"), now_ts)
-        details["score"] = score
         by_tier.setdefault(level, []).append((appid, details, score))
 
-    # Отправляем по приоритету
+    if skipped_free:
+        log.info("Пропущено бесплатных без цены: %d", skipped_free)
+    if skipped_online:
+        log.info("Исключено после перепроверок онлайна: %d", skipped_online)
+
+    # Отправляем по приоритету: сначала обычные по оценке, пустышки в конце
     total = 0
     for level in TIER_LEVELS:
         items = by_tier.get(level)
@@ -503,7 +537,7 @@ def job():
         log.info("Отправляю %d игр в канал %s", len(items), tier_label(level))
         send(webhooks[level], [build_embed(appid, d, score) for appid, d, score in items])
         for appid, d, score in items:
-            seen[appid] = {"tier": level, "misses": 0, "since": seen.get(appid, {}).get("since", now_ts)}
+            seen[appid] = {"tier": level, "misses": 0, "since": seen.get(appid, {}).get("since", now_ts), "online_fails": 0}
         total += len(items)
 
     save_seen(seen)

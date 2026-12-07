@@ -8,8 +8,8 @@ on:
 permissions:
   contents: write
 
-# Запрещаем параллельные запуски: иначе два прогона одновременно
-# перезапишут seen_steam.json и в git push случится конфликт
+# Прогоны идут строго по очереди: два одновременных запуска
+# перезаписали бы seen_steam.json и столкнулись бы при push
 concurrency:
   group: steam-discounts
   cancel-in-progress: false
@@ -30,13 +30,14 @@ jobs:
           if [ ! -f seen_steam.json ]; then
             echo '{}' > seen_steam.json
             git config user.name "github-actions"
-            git config user.email "github-actions@github.com"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             git add seen_steam.json
             git commit -m "init seen_steam.json" || true
             git push
           fi
 
-      - run: python bot_steam_discounts.py
+      - name: Run bot
+        run: python bot_steam_discounts.py
         env:
           WEBHOOK_STEAM_100: ${{ secrets.WEBHOOK_STEAM_100 }}
           WEBHOOK_STEAM_80: ${{ secrets.WEBHOOK_STEAM_80 }}
@@ -46,6 +47,19 @@ jobs:
       - name: Commit seen file
         run: |
           git config user.name "github-actions"
-          git config user.email "github-actions@github.com"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
           git add seen_steam.json
-          git diff --cached --quiet || git commit -m "обновил историю скидок steam" && git push
+          git diff --cached --quiet || git commit -m "обновил историю скидок steam"
+
+          # Подтягиваем свежие коммиты из репозитория (например, твои правки кода,
+          # сделанные пока прогон работал) поверх нашего коммита истории
+          git fetch origin main
+          if ! git rebase origin/main; then
+            # Если история скидок конфликтует — оставляем самую свежую версию (нашу)
+            git checkout --theirs -- seen_steam.json
+            git add seen_steam.json
+            GIT_EDITOR=true git rebase --continue
+          fi
+
+          git push origin main

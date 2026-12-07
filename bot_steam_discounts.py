@@ -9,6 +9,10 @@ import requests
 
 SEEN_FILE = "seen_steam.json"
 
+# Сколько запусков подряд игру может не быть в списке скидок, прежде чем
+# бот решит, что скидку убрали (защита от дрожания списка Steam)
+MISS_LIMIT = 3
+
 # Диапазоны скидок по твоим каналам: 100, 80, 50, 0
 TIER_LEVELS = [100, 80, 50, 0]
 
@@ -46,18 +50,37 @@ def load_webhooks():
 
 
 def load_seen():
+    """
+    Возвращает словарь: appid -> {"tier": уровень, "misses": пропуск_подряд}.
+    Поддерживает и старый формат (список строк "ид_уровень") — конвертирует сам.
+    """
     try:
         with open(SEEN_FILE, encoding="utf-8") as f:
             data = json.load(f)
-            return set(data) if isinstance(data, list) else set()
     except (FileNotFoundError, json.JSONDecodeError):
         log.warning("Файл %s пуст или повреждён — начинаю историю с нуля", SEEN_FILE)
-        return set()
+        return {}
+
+    seen = {}
+    if isinstance(data, list):
+        # Старый формат: ["720_50", "570_80", ...] — конвертируем
+        for key in data:
+            try:
+                appid, level = str(key).rsplit("_", 1)
+                seen[str(appid)] = {"tier": int(level), "misses": 0}
+            except ValueError:
+                continue
+        log.info("Старый формат seen-файла конвертирован: %d записей", len(seen))
+    elif isinstance(data, dict):
+        for appid, val in data.items():
+            if isinstance(val, dict) and "tier" in val:
+                seen[str(appid)] = {"tier": int(val["tier"]), "misses": int(val.get("misses", 0))}
+    return seen
 
 
 def save_seen(seen):
     with open(SEEN_FILE, "w", encoding="utf-8") as f:
-        json.dump(sorted(seen), f)
+        json.dump(seen, f, ensure_ascii=False)
 
 
 def fetch_specials():
@@ -160,6 +183,16 @@ def send(webhook_url, embeds):
         r.raise_for_status()
 
 
+def tier_label(level):
+    if level == 100:
+        return "100%"
+    elif level == 80:
+        return "80–99%"
+    elif level == 50:
+        return "50–79%"
+    return "0–49%"
+
+
 def job():
     webhooks = load_webhooks()
     if not webhooks:
@@ -174,43 +207,55 @@ def job():
         sys.exit(1)
 
     seen = load_seen()
+    current_ids = set()
     by_tier = {}
+
     for it in specials:
         if it.get("discount_percent") is None:
             continue
         level = tier_of(it["discount_percent"])
         if level not in webhooks:
             continue
-        key = f"{it.get('id')}_{level}"
-        if key in seen:
+        appid = str(it.get("id"))
+        current_ids.add(appid)
+
+        old = seen.get(appid)
+        if old and old.get("tier") == level:
+            # Игра уже отправлялась с этим же уровнем скидки — сбрасываем счётчик пропусков
+            old["misses"] = 0
             continue
-        seen.add(key)
+
+        # Новая игра ИЛИ скидка вернулась (или сменился уровень) — отправляем
+        if old:
+            log.info("Скидка вернулась/изменилась: %s (была уровень %s, стала %s)",
+                     appid, old.get("tier"), level)
+        seen[appid] = {"tier": level, "misses": 0}
         by_tier.setdefault(level, []).append(it)
+
+    # Игры, пропавшие из списка скидок: копим пропуски и удаляем из истории
+    removed = 0
+    for appid in list(seen.keys()):
+        if appid not in current_ids:
+            seen[appid]["misses"] = seen[appid].get("misses", 0) + 1
+            if seen[appid]["misses"] >= MISS_LIMIT:
+                del seen[appid]
+                removed += 1
+    if removed:
+        log.info("Игр со снятой скидкой удалено из истории: %d", removed)
 
     total = 0
     for level in TIER_LEVELS:
         items = by_tier.get(level)
         if not items:
             continue
-        # Формируем понятное название для логов
-        if level == 100:
-            label = "100%"
-        elif level == 80:
-            label = "80–99%"
-        elif level == 50:
-            label = "50–79%"
-        else:
-            label = "0–49%"
-
+        label = tier_label(level)
         log.info("Отправляю %d игр в корзину %s", len(items), label)
         send(webhooks[level], build_embeds(items))
         total += len(items)
 
-    if total:
-        save_seen(seen)
-        log.info("Отправлено всего: %d игр", total)
-    else:
-        log.info("Новых скидок нет")
+    # Сохраняем всегда: меняются не только новые игры, но и счётчики пропусков
+    save_seen(seen)
+    log.info("Отправлено всего: %d игр", total)
 
 
 if __name__ == "__main__":

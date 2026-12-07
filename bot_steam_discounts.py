@@ -15,6 +15,8 @@ MAX_NEW_PER_RUN = 60     # сколько НОВЫХ игр отправляем
 MAX_SEARCH_PAGES = 200   # максимум страниц поиска со скидками (по 50 игр на страницу)
 PAGE_SIZE = 50
 
+NEGATIVE_RATIO = 0.4     # доля положительных отзывов ниже этой — игра уходит в конец списка
+
 # Диапазоны скидок по твоим каналам: 100, 80, 50, 0
 TIER_LEVELS = [100, 80, 50, 0]
 
@@ -23,6 +25,7 @@ TZ = timezone(timedelta(hours=3))  # часовой пояс сообщений 
 HEADERS = {"User-Agent": "Mozilla/5.0 (bot)"}
 SEARCH_URL = "https://store.steampowered.com/search/results/"
 APPDETAILS_URL = "https://store.steampowered.com/api/appdetails"
+REVIEWS_URL = "https://store.steampowered.com/appreviews/{appid}"
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
 log = logging.getLogger("steam_discount_bot")
@@ -152,6 +155,29 @@ def fetch_specials_appids():
     return list(dict.fromkeys(appids))
 
 
+def fetch_reviews(appid):
+    """
+    Доля положительных отзывов игры (0.0–1.0) или None, если отзывов нет/ошибка.
+    """
+    try:
+        r = requests.get(
+            REVIEWS_URL.format(appid=appid),
+            params={"json": "1", "language": "russian", "purchase_type": "all", "num_per_page": 0},
+            headers=HEADERS,
+            timeout=30,
+        )
+        r.raise_for_status()
+        summary = r.json().get("query_summary") or {}
+        total = int(summary.get("total_reviews", 0) or 0)
+        pos = int(summary.get("total_positive", 0) or 0)
+        if total == 0:
+            return None
+        return pos / total
+    except Exception:
+        log.warning("Не удалось получить отзывы игры %s", appid)
+        return None
+
+
 def fetch_details(appid):
     """
     Полные данные игры из appdetails: название, описание, жанры, картинка,
@@ -174,6 +200,7 @@ def fetch_details(appid):
         discount = int(po.get("discount_percent", 0) or 0)
         if discount <= 0:
             return None  # по факту без скидки
+        pos_ratio = fetch_reviews(appid)
         return {
             "name": info.get("name", "Без названия"),
             "description": info.get("short_description", ""),
@@ -183,10 +210,27 @@ def fetch_details(appid):
             "discount": discount,
             "initial": po.get("initial"),
             "final": po.get("final"),
+            "pos_ratio": pos_ratio,
         }
     except Exception:
         log.warning("Не удалось получить детали игры %s", appid)
         return None
+
+
+def review_sort_key(item):
+    """
+    Ключ сортировки внутри корзины:
+    1. Игры со скидкой 100% — всегда первые (top=0), независимо от отзывов.
+    2. Отрицательные отзывы (доля позитива < NEGATIVE_RATIO) — в конец списка.
+    3. Остальные: сначала большая скидка, затем высокая доля положительных отзывов.
+    """
+    _, d = item
+    ratio = d.get("pos_ratio")
+    if ratio is None:
+        ratio = 0.5  # нет отзывов — нейтральное место в середине
+    top = 0 if d["discount"] == 100 else 1
+    negative = 1 if ratio < NEGATIVE_RATIO else 0
+    return (top, negative, -d["discount"], -ratio)
 
 
 def fmt_price(cents):
@@ -210,6 +254,10 @@ def fmt_expiration(expiration):
 
 def build_embed(appid, d):
     parts = [f"~~{fmt_price(d['initial'])}~~ **{fmt_price(d['final'])}**  •  скидка **-{d['discount']}%**"]
+
+    ratio = d.get("pos_ratio")
+    if ratio is not None:
+        parts.append(f"👍 Отзывы: **{round(ratio * 100)}%** положительных")
 
     ends = fmt_expiration(d["expiration"])
     if ends:
@@ -292,13 +340,13 @@ def job():
             continue
         by_tier.setdefault(level, []).append((appid, details))
 
-    # Отправляем: в каждой корзине сначала самые глубокие скидки
+    # Отправляем по приоритету: 100% сверху, потом скидка и отзывы, минусовые — в конец
     total = 0
     for level in TIER_LEVELS:
         items = by_tier.get(level)
         if not items:
             continue
-        items.sort(key=lambda x: x[1]["discount"], reverse=True)
+        items.sort(key=review_sort_key)
         log.info("Отправляю %d игр в канал %s", len(items), tier_label(level))
         send(webhooks[level], [build_embed(appid, d) for appid, d in items])
         for appid, d in items:

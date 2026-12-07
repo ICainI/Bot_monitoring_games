@@ -48,8 +48,10 @@ def load_webhooks():
 def load_seen():
     try:
         with open(SEEN_FILE, encoding="utf-8") as f:
-            return set(json.load(f))
-    except FileNotFoundError:
+            data = json.load(f)
+            return set(data) if isinstance(data, list) else set()
+    except (FileNotFoundError, json.JSONDecodeError):
+        log.warning("Файл %s пуст или повреждён — начинаю историю с нуля", SEEN_FILE)
         return set()
 
 

@@ -23,6 +23,9 @@ ENDING_HOURS = 48        # скидка кончается в пределах N
 MIN_PLAYERS = 10         # меньше играющих сейчас — игру НЕ отправляем
 ONLINE_RETRY_LIMIT = 16  # перепроверок онлайна до исключения (16 прогонов ≈ 8 часов)
 
+DESC_LIMIT = 200         # максимальная длина описания в карточке (короче — меньше риск 413)
+EMBED_BATCH_LIMIT = 5500 # суммарный лимит символов пачки карточек (лимит Discord — 6000)
+
 # Диапазоны скидок по твоим каналам: 100, 80, 50, 0
 TIER_LEVELS = [100, 80, 50, 0]
 
@@ -191,24 +194,38 @@ def fetch_players(appid):
 
 
 def fetch_reviews(appid):
-    """(доля_положительных, всего_отзывов) или (None, 0)."""
-    try:
-        r = requests.get(
-            REVIEWS_URL.format(appid=appid),
-            params={"json": "1", "language": "russian", "purchase_type": "all", "num_per_page": 0},
-            headers=HEADERS,
-            timeout=30,
-        )
-        r.raise_for_status()
-        summary = r.json().get("query_summary") or {}
-        total = int(summary.get("total_reviews", 0) or 0)
-        pos = int(summary.get("total_positive", 0) or 0)
-        if total == 0:
-            return None, 0
-        return pos / total, total
-    except Exception:
-        log.warning("Не удалось получить отзывы игры %s", appid)
-        return None, 0
+    """
+    (доля_положительных, всего_отзывов) или (None, 0).
+    При 429 повторяет попытку с паузой — эндпоинт отзывов часто ограничивает частоту.
+    """
+    for attempt in range(3):
+        try:
+            r = requests.get(
+                REVIEWS_URL.format(appid=appid),
+                params={"json": "1", "language": "russian", "purchase_type": "all", "num_per_page": 0},
+                headers=HEADERS,
+                timeout=30,
+            )
+            if r.status_code == 429:
+                wait = 10 * (attempt + 1)  # 10, 20, 30 секунд
+                log.warning("Отзывы %s: 429, жду %d сек (попытка %d/3)", appid, wait, attempt + 1)
+                time.sleep(wait)
+                continue
+            r.raise_for_status()
+            summary = r.json().get("query_summary") or {}
+            total = int(summary.get("total_reviews", 0) or 0)
+            pos = int(summary.get("total_positive", 0) or 0)
+            if total == 0:
+                return None, 0
+            return pos / total, total
+        except requests.RequestException as e:
+            log.warning("Ошибка запроса отзывов %s: %s (попытка %d/3)", appid, e, attempt + 1)
+            time.sleep(5 * (attempt + 1))
+        except (ValueError, KeyError):
+            log.warning("Некорректный ответ отзывов %s (попытка %d/3)", appid, attempt + 1)
+            time.sleep(5 * (attempt + 1))
+    log.warning("Не удалось получить отзывы игры %s — пропускаю", appid)
+    return None, 0
 
 
 def parse_release_date(date_str, coming_soon):
@@ -368,6 +385,14 @@ def fmt_expiration(expiration):
         return None
 
 
+def embed_size(embed):
+    """Приблизительный вес карточки в символах (для лимита Discord 6000 на сообщение)."""
+    size = len(embed.get("title", "")) + len(embed.get("description", "")) + len(embed.get("url", ""))
+    size += len((embed.get("image") or {}).get("url", ""))
+    size += len((embed.get("footer") or {}).get("text", ""))
+    return size
+
+
 def build_embed(appid, d, score):
     parts = [f"~~{fmt_price(d['initial'])}~~ **{fmt_price(d['final'])}**  •  скидка **-{d['discount']}%**  •  оценка бота: **{score}**"]
 
@@ -400,8 +425,8 @@ def build_embed(appid, d, score):
         parts.append(f"🎮 Жанры: {d['genres']}")
 
     desc = d["description"] or "Описание недоступно"
-    if len(desc) > 300:
-        desc = desc[:297].rstrip() + "…"
+    if len(desc) > DESC_LIMIT:
+        desc = desc[:DESC_LIMIT - 3].rstrip() + "…"
     parts.append(f"\n{desc}")
     parts.append(f"\n🔗 https://store.steampowered.com/app/{appid}/")
 
@@ -417,10 +442,42 @@ def build_embed(appid, d, score):
     return embed
 
 
+def post_batch(webhook_url, embeds):
+    """Одна отправка в Discord с ретраями на 429 и временных ошибок."""
+    for attempt in range(3):
+        try:
+            r = requests.post(webhook_url, json={"embeds": embeds}, timeout=30)
+            if r.status_code == 429:
+                wait = 10 * (attempt + 1)
+                log.warning("Discord вернул 429, жду %d сек (попытка %d/3)", wait, attempt + 1)
+                time.sleep(wait)
+                continue
+            r.raise_for_status()
+            return
+        except requests.RequestException as e:
+            log.warning("Ошибка отправки в Discord: %s (попытка %d/3)", e, attempt + 1)
+            time.sleep(5 * (attempt + 1))
+    log.warning("Не удалось отправить пачку из %d карточек — пропускаю", len(embeds))
+
+
 def send(webhook_url, embeds):
-    for i in range(0, len(embeds), 10):
-        r = requests.post(webhook_url, json={"embeds": embeds[i:i + 10]}, timeout=30)
-        r.raise_for_status()
+    """
+    Отправка карточек пачками с ограничением по суммарной длине.
+    Лимит Discord — 6000 символов на сообщение, поэтому держим запас 5500:
+    пачка набирается, пока влезает, и уходит целиком.
+    """
+    batch = []
+    size = 0
+    for e in embeds:
+        ln = embed_size(e)
+        if batch and (size + ln > EMBED_BATCH_LIMIT or len(batch) >= 10):
+            post_batch(webhook_url, batch)
+            batch = []
+            size = 0
+        batch.append(e)
+        size += ln
+    if batch:
+        post_batch(webhook_url, batch)
 
 
 def sort_key(item):

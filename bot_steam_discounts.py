@@ -1,5 +1,6 @@
 import json
 import logging
+import math
 import os
 import re
 import sys
@@ -11,11 +12,14 @@ import requests
 SEEN_FILE = "seen_steam.json"
 
 MISS_LIMIT = 6           # пропусков подряд до удаления из истории (при запуске раз в 30 минут — 3 часа буфера)
-MAX_NEW_PER_RUN = 60     # сколько НОВЫХ игр отправляем за один запуск (защита от завала каналов)
+MAX_NEW_PER_RUN = 60     # сколько НОВЫХ игр отправляем за один запуск
 MAX_SEARCH_PAGES = 200   # максимум страниц поиска со скидками (по 50 игр на страницу)
 PAGE_SIZE = 50
 
-NEGATIVE_RATIO = 0.4     # доля положительных отзывов ниже этой — игра уходит в конец списка
+MIN_REVIEWS_SEND = 10    # меньше отзывов — игра уходит в конец списка
+SKIP_LOW_REVIEWS = False # True = такие игры вообще не отправлять
+ENDING_HOURS = 48        # скидка кончается в пределах N часов — «горящая», буст
+FRESH_HOURS = 24         # скидка появилась в пределах N часов — «новая», буст
 
 # Диапазоны скидок по твоим каналам: 100, 80, 50, 0
 TIER_LEVELS = [100, 80, 50, 0]
@@ -26,6 +30,13 @@ HEADERS = {"User-Agent": "Mozilla/5.0 (bot)"}
 SEARCH_URL = "https://store.steampowered.com/search/results/"
 APPDETAILS_URL = "https://store.steampowered.com/api/appdetails"
 REVIEWS_URL = "https://store.steampowered.com/appreviews/{appid}"
+PLAYERS_URL = "https://api.steampowered.com/ISteamUserStats/GetNumberOfCurrentPlayers/v1/"
+
+# Русские месяцы в датах релиза Steam ("8 окт. 2024")
+MONTHS_RU = {
+    "янв": 1, "февр": 2, "мар": 3, "апр": 4, "мая": 5, "июн": 6,
+    "июл": 7, "авг": 8, "сент": 9, "окт": 10, "ноя": 11, "дек": 12,
+}
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
 log = logging.getLogger("steam_discount_bot")
@@ -63,7 +74,7 @@ def load_webhooks():
 
 def load_seen():
     """
-    Словарь: appid -> {"tier": уровень, "misses": пропуск_подряд}.
+    Словарь: appid -> {"tier": уровень, "misses": пропуск_подряд, "since": появление_скидки}.
     Старый формат (список строк "ид_уровень") конвертируется автоматически.
     """
     try:
@@ -73,19 +84,24 @@ def load_seen():
         log.warning("Файл %s пуст или повреждён — начинаю историю с нуля", SEEN_FILE)
         return {}
 
+    now = time.time()
     seen = {}
     if isinstance(data, list):
         for key in data:
             try:
                 appid, level = str(key).rsplit("_", 1)
-                seen[str(appid)] = {"tier": int(level), "misses": 0}
+                seen[str(appid)] = {"tier": int(level), "misses": 0, "since": now}
             except ValueError:
                 continue
         log.info("Старый формат seen-файла конвертирован: %d записей", len(seen))
     elif isinstance(data, dict):
         for appid, val in data.items():
             if isinstance(val, dict) and "tier" in val:
-                seen[str(appid)] = {"tier": int(val["tier"]), "misses": int(val.get("misses", 0))}
+                seen[str(appid)] = {
+                    "tier": int(val["tier"]),
+                    "misses": int(val.get("misses", 0)),
+                    "since": float(val.get("since", now)),
+                }
     return seen
 
 
@@ -115,11 +131,11 @@ def fetch_specials_appids():
         }
 
         data = None
-        for attempt in range(4):  # до 4 попыток на страницу
+        for attempt in range(4):
             try:
                 r = requests.get(SEARCH_URL, params=params, headers=HEADERS, timeout=30)
                 if r.status_code == 429:
-                    wait = 20 * (attempt + 1)  # 20, 40, 60, 80 секунд
+                    wait = 20 * (attempt + 1)
                     log.warning("Steam вернул 429, жду %d сек (попытка %d/4)", wait, attempt + 1)
                     time.sleep(wait)
                     continue
@@ -156,9 +172,7 @@ def fetch_specials_appids():
 
 
 def fetch_reviews(appid):
-    """
-    Доля положительных отзывов игры (0.0–1.0) или None, если отзывов нет/ошибка.
-    """
+    """(доля_положительных, всего_отзывов) или (None, 0)."""
     try:
         r = requests.get(
             REVIEWS_URL.format(appid=appid),
@@ -171,17 +185,46 @@ def fetch_reviews(appid):
         total = int(summary.get("total_reviews", 0) or 0)
         pos = int(summary.get("total_positive", 0) or 0)
         if total == 0:
-            return None
-        return pos / total
+            return None, 0
+        return pos / total, total
     except Exception:
         log.warning("Не удалось получить отзывы игры %s", appid)
+        return None, 0
+
+
+def fetch_players(appid):
+    """Сколько людей играют сейчас. None при ошибке."""
+    try:
+        r = requests.get(PLAYERS_URL, params={"appid": appid}, headers=HEADERS, timeout=30)
+        r.raise_for_status()
+        return int(r.json().get("response", {}).get("player_count", 0) or 0)
+    except Exception:
+        log.warning("Не удалось получить онлайн игры %s", appid)
+        return None
+
+
+def parse_release_date(date_str, coming_soon):
+    """Русскую дату Steam ('8 окт. 2024') в timestamp или None."""
+    if coming_soon or not date_str:
+        return None
+    s = date_str.strip().lower().replace(".", " ")
+    m = re.match(r"(\d{1,2})\s+([а-я]+)\s+(\d{4})", s)
+    if not m:
+        return None
+    day, mon, year = int(m.group(1)), m.group(2), int(m.group(3))
+    if mon not in MONTHS_RU:
+        return None
+    try:
+        dt = datetime(year, MONTHS_RU[mon], day, tzinfo=timezone.utc)
+        return dt.timestamp()
+    except ValueError:
         return None
 
 
 def fetch_details(appid):
     """
-    Полные данные игры из appdetails: название, описание, жанры, картинка,
-    цены, процент скидки и дата её окончания. None — если скидки нет или ошибка.
+    Полные данные игры: тип, название, описание, жанры, картинка, цены, скидка,
+    окончание скидки, дата релиза, число достижений. None — если скидки нет.
     """
     try:
         r = requests.get(
@@ -196,12 +239,23 @@ def fetch_details(appid):
         if not info.get("success"):
             return None
         info = info.get("data") or {}
+
+        app_type = info.get("type", "")
+        if app_type != "game":  # отсекаем DLC, саундтреки, наборы и прочее
+            return {"type": app_type or "unknown"}
+
         po = info.get("price_overview") or {}
         discount = int(po.get("discount_percent", 0) or 0)
         if discount <= 0:
             return None  # по факту без скидки
-        pos_ratio = fetch_reviews(appid)
+
+        release = info.get("release_date") or {}
+        pos_ratio, total_reviews = fetch_reviews(appid)
+        players = fetch_players(appid)
+        achievements = int((info.get("achievements") or {}).get("total", 0) or 0)
+
         return {
+            "type": "game",
             "name": info.get("name", "Без названия"),
             "description": info.get("short_description", ""),
             "genres": ", ".join(g.get("description", "") for g in info.get("genres", [])),
@@ -211,26 +265,79 @@ def fetch_details(appid):
             "initial": po.get("initial"),
             "final": po.get("final"),
             "pos_ratio": pos_ratio,
+            "total_reviews": total_reviews,
+            "players": players,
+            "achievements": achievements,
+            "release_ts": parse_release_date(release.get("date", ""), release.get("coming_soon", False)),
+            "coming_soon": release.get("coming_soon", False),
         }
     except Exception:
         log.warning("Не удалось получить детали игры %s", appid)
         return None
 
 
-def review_sort_key(item):
+def review_label(ratio, total):
+    """Категория отзывов в формулировках Steam."""
+    if not total or ratio is None:
+        return "Нет отзывов"
+    if ratio >= 0.95:
+        return "Крайне положительные"
+    if ratio >= 0.80:
+        return "Очень положительные"
+    if ratio >= 0.70:
+        return "Положительные"
+    if ratio >= 0.40:
+        return "Смешанные"
+    if ratio >= 0.20:
+        return "Отрицательные"
+    return "Крайне отрицательные"
+
+
+def compute_score(d, since_ts, now_ts):
     """
-    Ключ сортировки внутри корзины:
-    1. Игры со скидкой 100% — всегда первые (top=0), независимо от отзывов.
-    2. Отрицательные отзывы (доля позитива < NEGATIVE_RATIO) — в конец списка.
-    3. Остальные: сначала большая скидка, затем высокая доля положительных отзывов.
+    Оценка игры 0–100 из восьми факторов:
+    скидка (25), отзывы (25, с поправкой на число отзывов),
+    цена (20, дешевле — выше), онлайн (10), свежесть релиза (10),
+    свежесть скидки (5), горящая скидка (8), достижения (5).
     """
-    _, d = item
-    ratio = d.get("pos_ratio")
-    if ratio is None:
-        ratio = 0.5  # нет отзывов — нейтральное место в середине
-    top = 0 if d["discount"] == 100 else 1
-    negative = 1 if ratio < NEGATIVE_RATIO else 0
-    return (top, negative, -d["discount"], -ratio)
+    score = d["discount"] / 100.0 * 25.0
+
+    total = d["total_reviews"]
+    pos_ratio = d["pos_ratio"]
+    if total and pos_ratio is not None:
+        bayes = (pos_ratio * total + 10 * 0.5) / (total + 10)  # IMDb-поправка: 10 «виртуальных» отзывов 50/50
+    else:
+        bayes = 0.5
+    score += bayes * 25.0
+
+    final = d["final"] / 100.0 if d["final"] is not None else None
+    if final is None or final == 0:
+        score += 20.0
+    else:
+        score += (1.0 - min(final, 1000.0) / 1000.0) * 10.0
+
+    players = d.get("players") or 0
+    score += min(math.log10(players + 1) / 6.0, 1.0) * 10.0  # 10 000 играющих ≈ +6,7
+
+    ts = d.get("release_ts")
+    if ts:
+        age_years = max(0.0, (now_ts - ts) / (365.25 * 86400))
+        score += (1.0 - min(age_years, 10.0) / 10.0) * 10.0
+
+    if since_ts:
+        age_days = max(0.0, (now_ts - since_ts) / 86400.0)
+        score += max(0.0, 5.0 - age_days)  # новая скидка: +5, спадает за 5 дней
+
+    exp = d.get("expiration")
+    if exp:
+        hours_left = (int(exp) - now_ts) / 3600.0
+        if 0 < hours_left <= ENDING_HOURS:
+            score += 8.0
+
+    ach = d.get("achievements") or 0
+    score += min(math.log10(ach + 1) / 3.0, 1.0) * 5.0  # 100 достижений ≈ максимум
+
+    return round(score, 1)
 
 
 def fmt_price(cents):
@@ -252,12 +359,29 @@ def fmt_expiration(expiration):
         return None
 
 
-def build_embed(appid, d):
-    parts = [f"~~{fmt_price(d['initial'])}~~ **{fmt_price(d['final'])}**  •  скидка **-{d['discount']}%**"]
+def build_embed(appid, d, score):
+    parts = [f"~~{fmt_price(d['initial'])}~~ **{fmt_price(d['final'])}**  •  скидка **-{d['discount']}%**  •  оценка бота: **{score}**"]
 
-    ratio = d.get("pos_ratio")
-    if ratio is not None:
-        parts.append(f"👍 Отзывы: **{round(ratio * 100)}%** положительных")
+    total = d["total_reviews"]
+    ratio = d["pos_ratio"]
+    label = review_label(ratio, total)
+    if total:
+        parts.append(f"👍 Отзывы: **{label}** ({round((ratio or 0) * 100)}% из {total:,})".replace(",", " "))
+    else:
+        parts.append("👍 Отзывы: **Нет отзывов**")
+
+    players = d.get("players")
+    if players is not None:
+        parts.append(f"👥 Играют сейчас: **{players:,}**".replace(",", " "))
+
+    if d.get("achievements"):
+        parts.append(f"🏆 Достижений: **{d['achievements']}**")
+
+    if d.get("coming_soon"):
+        parts.append("📅 Ещё не вышла — скидка на предзаказ")
+    elif d.get("release_ts"):
+        rd = datetime.fromtimestamp(d["release_ts"], tz=timezone.utc).astimezone(TZ)
+        parts.append(f"📅 Релиз: {rd.strftime('%d.%m.%Y')}")
 
     ends = fmt_expiration(d["expiration"])
     if ends:
@@ -290,6 +414,25 @@ def send(webhook_url, embeds):
         r.raise_for_status()
 
 
+def sort_key(item):
+    """
+    Группы в порядке приоритета:
+    0 — бесплатные (100% скидка или нулевая цена) — всегда первыми;
+    1 — обычные игры;
+    2 — пустышки (меньше MIN_REVIEWS_SEND отзывов) — всегда в конце.
+    Внутри группы — по убыванию оценки.
+    """
+    appid, (d, score) = item
+    final = d["final"] / 100.0 if d["final"] is not None else None
+    if final is None or final == 0 or d["discount"] == 100:
+        group = 0
+    elif (d["total_reviews"] or 0) < MIN_REVIEWS_SEND:
+        group = 2
+    else:
+        group = 1
+    return (group, -score)
+
+
 def job():
     webhooks = load_webhooks()
     if not webhooks:
@@ -308,6 +451,7 @@ def job():
         return
 
     seen = load_seen()
+    now_ts = time.time()
     current_ids = set(appids)
 
     # Игры, пропавшие из поиска: копим пропуски, потом удаляем из истории
@@ -330,27 +474,36 @@ def job():
         if checked >= MAX_NEW_PER_RUN:
             break
         details = fetch_details(appid)
-        time.sleep(1)  # вежливая пауза, чтобы Steam не ограничил запросы
+        time.sleep(1)
         if details is None:
             continue  # не помечаем как seen — попробуем в следующий раз
+
+        # Не-игры (DLC, саундтреки, наборы) — помечаем и не отправляем
+        if details.get("type") != "game":
+            seen[appid] = {"tier": -1, "misses": 0, "since": now_ts}
+            continue
+
         checked += 1
         level = tier_of(details["discount"])
         if level not in webhooks:
-            seen[appid] = {"tier": level, "misses": 0}  # канал не настроен — просто помечаем
+            seen[appid] = {"tier": level, "misses": 0, "since": now_ts}
             continue
-        by_tier.setdefault(level, []).append((appid, details))
 
-    # Отправляем по приоритету: 100% сверху, потом скидка и отзывы, минусовые — в конец
+        score = compute_score(details, seen.get(appid, {}).get("since"), now_ts)
+        details["score"] = score
+        by_tier.setdefault(level, []).append((appid, details, score))
+
+    # Отправляем по приоритету
     total = 0
     for level in TIER_LEVELS:
         items = by_tier.get(level)
         if not items:
             continue
-        items.sort(key=review_sort_key)
+        items.sort(key=lambda x: sort_key((x[0], (x[1], x[2]))))
         log.info("Отправляю %d игр в канал %s", len(items), tier_label(level))
-        send(webhooks[level], [build_embed(appid, d) for appid, d in items])
-        for appid, d in items:
-            seen[appid] = {"tier": level, "misses": 0}
+        send(webhooks[level], [build_embed(appid, d, score) for appid, d, score in items])
+        for appid, d, score in items:
+            seen[appid] = {"tier": level, "misses": 0, "since": seen.get(appid, {}).get("since", now_ts)}
         total += len(items)
 
     save_seen(seen)

@@ -197,12 +197,15 @@ def fetch_reviews(appid):
     """
     (доля_положительных, всего_отзывов) или (None, 0).
     При 429 повторяет попытку с паузой — эндпоинт отзывов часто ограничивает частоту.
+    language="all" — сводка по всем языкам сразу: Steam считает счётчики
+    с учётом фильтра языка, и с language="russian" у игр без русских отзывов
+    возвращался 0, хотя отзывы есть.
     """
     for attempt in range(3):
         try:
             r = requests.get(
                 REVIEWS_URL.format(appid=appid),
-                params={"json": "1", "language": "russian", "purchase_type": "all", "num_per_page": 0},
+                params={"json": "1", "language": "all", "purchase_type": "all", "num_per_page": 0},
                 headers=HEADERS,
                 timeout=30,
             )

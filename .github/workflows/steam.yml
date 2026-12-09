@@ -2,7 +2,7 @@ name: Steam discounts
 
 on:
   schedule:
-    - cron: "*/30 * * * *"   # каждые 30 минут
+    - cron: "0 */3 * * *"   # каждые 3 часа (00:00, 03:00, 06:00, ...)
   workflow_dispatch:
 
 permissions:

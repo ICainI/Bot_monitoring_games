@@ -23,8 +23,8 @@ ENDING_HOURS = 48        # скидка кончается в пределах N
 MIN_PLAYERS = 10         # меньше играющих сейчас — игру НЕ отправляем
 ONLINE_RETRY_LIMIT = 16  # перепроверок онлайна до исключения (16 прогонов ≈ 8 часов)
 
-DESC_LIMIT = 200         # максимальная длина описания в карточке (короче — меньше риск 413)
 EMBED_BATCH_LIMIT = 5500 # суммарный лимит символов пачки карточек (лимит Discord — 6000)
+MAX_PER_TIER = 10        # не более N лучших игр на каждую вкладку (канал)
 
 # Диапазоны скидок по твоим каналам: 100, 80, 50, 0
 TIER_LEVELS = [100, 80, 50, 0]
@@ -427,10 +427,7 @@ def build_embed(appid, d, score):
     if d["genres"]:
         parts.append(f"🎮 Жанры: {d['genres']}")
 
-    desc = d["description"] or "Описание недоступно"
-    if len(desc) > DESC_LIMIT:
-        desc = desc[:DESC_LIMIT - 3].rstrip() + "…"
-    parts.append(f"\n{desc}")
+    parts.append(f"\n{d['description'] or 'Описание недоступно'}")
     parts.append(f"\n🔗 https://store.steampowered.com/app/{appid}/")
 
     embed = {
@@ -468,6 +465,7 @@ def send(webhook_url, embeds):
     Отправка карточек пачками с ограничением по суммарной длине.
     Лимит Discord — 6000 символов на сообщение, поэтому держим запас 5500:
     пачка набирается, пока влезает, и уходит целиком.
+    С полными описаниями в одно сообщение обычно помещается 3–4 карточки.
     """
     batch = []
     size = 0
@@ -587,18 +585,32 @@ def job():
     if skipped_online:
         log.info("Исключено после перепроверок онлайна: %d", skipped_online)
 
-    # Отправляем по приоритету: сначала обычные по оценке, пустышки в конце
+    # Отбираем лучшие игры по каждой вкладке: топ MAX_PER_TIER по оценке,
+    # игры без отзывов отправляем только если мест не хватило.
+    # Неотобранные игры НЕ помечаются как отправленные: на следующем прогоне
+    # они снова смогут попасть в топ.
     total = 0
     for level in TIER_LEVELS:
         items = by_tier.get(level)
         if not items:
             continue
-        items.sort(key=lambda x: sort_key((x[0], (x[1], x[2]))))
-        log.info("Отправляю %d игр в канал %s", len(items), tier_label(level))
-        send(webhooks[level], [build_embed(appid, d, score) for appid, d, score in items])
-        for appid, d, score in items:
-            seen[appid] = {"tier": level, "misses": 0, "since": seen.get(appid, {}).get("since", now_ts), "online_fails": 0}
-        total += len(items)
+
+        good = [it for it in items if (it[1]["total_reviews"] or 0) >= MIN_REVIEWS_SEND]
+        empty = [it for it in items if (it[1]["total_reviews"] or 0) < MIN_REVIEWS_SEND]
+        good.sort(key=lambda x: -x[2])
+        empty.sort(key=lambda x: -x[2])
+        selected = good[:MAX_PER_TIER]
+        if len(selected) < MAX_PER_TIER:
+            selected += empty[:MAX_PER_TIER - len(selected)]
+
+        log.info("Вкладка %s: отсканировано %d, отправляю топ-%d по оценке",
+                 tier_label(level), len(items), len(selected))
+        send(webhooks[level], [build_embed(appid, d, score) for appid, d, score in selected])
+        for appid, d, score in selected:
+            seen[appid] = {"tier": level, "misses": 0,
+                           "since": seen.get(appid, {}).get("since", now_ts),
+                           "online_fails": 0}
+        total += len(selected)
 
     save_seen(seen)
     if total:

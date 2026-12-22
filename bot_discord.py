@@ -4,8 +4,10 @@ import os
 import re
 import sys
 from datetime import datetime, timezone, timedelta
+from io import BytesIO
 
 import requests
+from PIL import Image, ImageDraw, ImageFont
 
 
 def _clean(raw):
@@ -29,6 +31,24 @@ log = logging.getLogger("cs2_discord_bot")
 
 # Плейсхолдеры, которые PandaScore ставит вместо названий команд
 TBD_ALIASES = {"tbd", "tba", "unknown", ""}
+
+LOGO_SIZE = 256          # высота картинки с эмблемами
+FONT_CANDIDATES = [
+    "DejaVuSans-Bold.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+]
+
+
+def _get_font(size):
+    for path in FONT_CANDIDATES:
+        try:
+            return ImageFont.truetype(path, size)
+        except OSError:
+            continue
+    try:
+        return ImageFont.load_default(size=size)
+    except TypeError:
+        return ImageFont.load_default()
 
 
 def load_seen():
@@ -80,9 +100,64 @@ def fetch_upcoming_matches():
     return r.json()
 
 
-def build_embeds(matches):
-    """Собирает список Discord-карточек: одна карточка = один матч."""
-    embeds = []
+def _load_image(url):
+    if not url:
+        return None
+    try:
+        r = requests.get(url, timeout=15)
+        r.raise_for_status()
+        return Image.open(BytesIO(r.content)).convert("RGBA")
+    except Exception:
+        return None
+
+
+def build_vs_image(url1, url2):
+    """Склеивает две эмблемы в одну картинку 'лого — VS — лого'.
+
+    Возвращает BytesIO с PNG или None, если хоть одной эмблемы нет.
+    """
+    img1 = _load_image(url1)
+    img2 = _load_image(url2)
+    if not img1 or not img2:
+        return None
+
+    def prep(img):
+        img = img.copy()
+        img.thumbnail((LOGO_SIZE, LOGO_SIZE), Image.LANCZOS)
+        return img
+
+    img1, img2 = prep(img1), prep(img2)
+
+    margin, gap = 12, 70
+    h = LOGO_SIZE + margin * 2
+    w = margin + img1.width + gap + img2.width + margin
+    canvas = Image.new("RGBA", (w, h), (32, 34, 37, 255))  # тёмный фон Discord
+
+    canvas.paste(img1, (margin, (h - img1.height) // 2), img1)
+    canvas.paste(img2, (margin + img1.width + gap, (h - img2.height) // 2), img2)
+
+    d = ImageDraw.Draw(canvas)
+    font = _get_font(40)
+    text = "VS"
+    bbox = d.textbbox((0, 0), text, font=font)
+    tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
+    cx = margin + img1.width + gap // 2
+    d.text(
+        (cx - tw / 2 - bbox[0], h / 2 - th / 2 - bbox[1]),
+        text,
+        font=font,
+        fill=(235, 235, 235, 255),
+    )
+
+    buf = BytesIO()
+    canvas.convert("RGB").save(buf, format="PNG")
+    buf.seek(0)
+    return buf
+
+
+def build_cards(matches):
+    """Собирает карточки: embed + картинка с эмблемами (или без неё)."""
+    cards = []
     for m in matches:
         opponents = [(o.get("opponent") or {}) for o in m.get("opponents", [])]
         names = [op.get("name", "TBD") for op in opponents]
@@ -102,25 +177,49 @@ def build_embeds(matches):
             when_str = "время TBD"
 
         embed = {
-            "title": f"{names[0]} vs {names[1]}",
-            "description": f"🎯 {tour}\n🕒 {when_str}",
+            "title": f"{names[0]} 🆚 {names[1]}",
             "color": 0x5865F2,
+            "fields": [
+                {"name": "🏆 Турнир", "value": tour, "inline": True},
+                {"name": "🕒 Начало", "value": when_str, "inline": True},
+            ],
+            "footer": {"text": "CS2"},
         }
-        # Логотип первой команды — большая картинка справа
-        if logos and logos[0]:
-            embed["thumbnail"] = {"url": logos[0]}
-        # Логотип второй команды — маленькая иконка внизу рядом с именем
-        if len(logos) > 1 and logos[1]:
-            embed["footer"] = {"text": names[1], "icon_url": logos[1]}
 
-        embeds.append(embed)
-    return embeds
+        buf = build_vs_image(logos[0] if logos else None,
+                             logos[1] if len(logos) > 1 else None)
+        if buf is None:
+            # Если обе эмблемы не скачались — хотя бы одна, как раньше
+            if logos and logos[0]:
+                embed["thumbnail"] = {"url": logos[0]}
+
+        cards.append({"embed": embed, "png": buf})
+    return cards
 
 
-def send(embeds):
-    # Discord принимает максимум 10 embeds в одном сообщении
-    for i in range(0, len(embeds), 10):
-        r = requests.post(WEBHOOK_URL, json={"embeds": embeds[i:i + 10]}, timeout=30)
+def send(cards):
+    # Discord принимает максимум 10 embeds и 10 файлов в одном сообщении
+    for i in range(0, len(cards), 10):
+        chunk = cards[i:i + 10]
+        payload = {"embeds": [c["embed"] for c in chunk]}
+        files = []
+        attachments = []
+        for n, c in enumerate(chunk):
+            if c["png"]:
+                fn = f"vs_{i + n}.png"
+                payload["embeds"][n]["image"] = {"url": f"attachment://{fn}"}
+                attachments.append({"id": n, "filename": fn})
+                files.append((f"files[{n}]", (fn, c["png"], "image/png")))
+        if attachments:
+            payload["attachments"] = attachments
+            r = requests.post(
+                WEBHOOK_URL,
+                data={"payload_json": json.dumps(payload)},
+                files=files,
+                timeout=30,
+            )
+        else:
+            r = requests.post(WEBHOOK_URL, json=payload, timeout=30)
         r.raise_for_status()
 
 
@@ -145,7 +244,8 @@ def job():
             return
 
         fresh = [m for m in matches if match_key(m) in new]
-        send(build_embeds(fresh))
+        cards = build_cards(fresh)
+        send(cards)
         save_seen(seen | new)
         log.info("Отправлено в Discord: %d новых матчей", len(new))
     except Exception:

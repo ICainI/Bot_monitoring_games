@@ -1,5 +1,6 @@
 import json
 import logging
+import math
 import os
 import re
 import sys
@@ -25,11 +26,26 @@ def _load_webhooks(raw):
 
 WEBHOOKS = _load_webhooks(os.getenv("WEBHOOK_URLS", ""))
 
+# --- Лимиты ---
 MAX_PER_RUN = 5
 MAX_PER_DAY = 20
 SALE_MULTIPLIER = 2
-
 SALE_MIN_SPECIALS = int(os.getenv("SALE_MIN_SPECIALS", "300"))
+
+# --- Фильтры отбора ---
+MIN_DISCOUNT = int(os.getenv("MIN_DISCOUNT", "10"))     # глобальный порог скидки, %
+MIN_PRICE_RUB = int(os.getenv("MIN_PRICE_RUB", "0"))    # минимальная обычная цена, ₽ (0 — без фильтра)
+REQUIRE_CARDS = os.getenv("REQUIRE_CARDS", "0") == "1"  # требовать карточки Steam
+ENRICH_LIMIT = int(os.getenv("ENRICH_LIMIT", "20"))     # сколько кандидатов на канал обогащать данными
+
+# --- Веса оценки бота (сумма = 100) ---
+W_DISCOUNT = 30     # размер скидки
+W_REVIEWS = 25      # процент положительных отзывов
+W_PLAYERS = 15      # онлайн сейчас
+W_REV_COUNT = 10    # количество отзывов (уверенность в оценке)
+W_PRICE = 10        # цена (дороже — выше балл)
+W_ACHIEV = 5        # количество достижений
+W_CARDS = 5         # наличие карточек Steam
 
 TZ = timezone(timedelta(hours=3))  # МСК
 
@@ -42,9 +58,10 @@ PLAYERS_URL = ("https://api.steampowered.com/"
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
 log = logging.getLogger("steam_discounts_bot")
 
-# Кеш подробностей игр в рамках одного прогона
 _details_cache = {}
 
+
+# ---------- Хранилище истории и лимитов ----------
 
 def channel_files(idx):
     return (f"seen_steam_discounts_{idx}.json",
@@ -80,6 +97,8 @@ def save_quota(path, sent):
         json.dump({"date": datetime.now(TZ).strftime("%Y-%m-%d"), "sent": sent}, f)
 
 
+# ---------- Запросы к Steam ----------
+
 def fetch_specials():
     r = requests.get(API_URL, timeout=30)
     r.raise_for_status()
@@ -88,7 +107,7 @@ def fetch_specials():
 
 
 def fetch_details(appid):
-    """Описание, жанры, достижения, дата релиза. Кешируется."""
+    """Описание, жанры, достижения, дата релиза, категории (карточки). Кешируется."""
     if appid in _details_cache:
         return _details_cache[appid]
     try:
@@ -102,12 +121,12 @@ def fetch_details(appid):
         log.warning("appdetails: не удалось получить данные для %s", appid)
         info = {}
     _details_cache[appid] = info
-    time.sleep(0.3)  # бережём Steam от слишком частых запросов
+    time.sleep(0.3)
     return info
 
 
 def fetch_reviews(appid):
-    """Сводка отзывов: например, «Очень положительные»."""
+    """Сводка отзывов: описание («Очень положительные»), число отзывов и позитивных."""
     try:
         r = requests.get(REVIEWS_URL.format(appid=appid),
                          params={"json": "1", "num_per_page": "0",
@@ -129,6 +148,86 @@ def fetch_players(appid):
         return None
 
 
+def enrich(items):
+    """Догружает подробности, отзывы и он-лайн для пула кандидатов."""
+    for it in items:
+        appid = it.get("id")
+        if not appid:
+            it["_details"], it["_reviews"], it["_players"] = {}, {}, None
+            continue
+        it["_details"] = fetch_details(appid)
+        it["_reviews"] = fetch_reviews(appid)
+        it["_players"] = fetch_players(appid)
+    return items
+
+
+# ---------- Оценка бота ----------
+
+def _has_cards(details):
+    for cat in details.get("categories", []):
+        if cat.get("id") == 29 or "коллекционные" in (cat.get("description") or "").lower():
+            return True
+    return False
+
+
+def compute_score(it):
+    """Итоговая оценка 0–100 по совокупности критериев (веса — наверху файла)."""
+    details = it.get("_details") or {}
+    reviews = it.get("_reviews") or {}
+
+    # 1. Скидка: 0–100%
+    discount = min((it.get("discount_percent") or 0), 100)
+
+    # 2. Отзывы: процент позитивных; при отсутствии — нейтральные 50%
+    total = reviews.get("total_reviews") or 0
+    positive = reviews.get("total_positive") or 0
+    reviews_pct = (positive / total * 100) if total else 50.0
+
+    # 3. Онлайн: логарифмическая шкала, 100 000+ игроков = максимум
+    players = it.get("_players")
+    if players is None:
+        players_score = 40.0  # нет данных — чуть ниже среднего
+    else:
+        players_score = min(math.log10(players + 1) / 5.0, 1.0) * 100
+
+    # 4. Количество отзывов: уверенность в оценке качества
+    rev_count_score = min(math.log10(total + 1) / 4.0, 1.0) * 100  # 10 000+ отзывов = максимум
+
+    # 5. Цена: дороже игра — выше балл (ориентир: 2000 ₽ = максимум)
+    try:
+        price_rub = int(it.get("original_price") or 0) / 100
+    except (TypeError, ValueError):
+        price_rub = 0
+    price_score = min(math.log10(price_rub + 1) / math.log10(2001), 1.0) * 100 if price_rub > 0 else 0.0
+
+    # 6. Достижения: до 100 штук
+    try:
+        ach = details["achievements"]["total"]
+        ach_score = min(ach, 100)
+    except (KeyError, TypeError):
+        ach_score = 0.0
+
+    # 7. Карточки Steam: бонус 0/100
+    cards_score = 100.0 if _has_cards(details) else 0.0
+
+    score = (
+        W_DISCOUNT * discount / 100
+        + W_REVIEWS * reviews_pct / 100
+        + W_PLAYERS * players_score / 100
+        + W_REV_COUNT * rev_count_score / 100
+        + W_PRICE * price_score / 100
+        + W_ACHIEV * ach_score / 100
+        + W_CARDS * cards_score / 100
+    )
+    it["_score_components"] = {
+        "discount": discount, "reviews_pct": reviews_pct,
+        "players": players, "cards": cards_score > 0,
+    }
+    return score
+
+
+# ---------- Форматирование и карточка ----------
+
 def _fmt_num(n):
     return f"{n:,}".replace(",", " ") if isinstance(n, int) else "нет данных"
 
@@ -143,7 +242,6 @@ def _fmt_price(value):
 
 
 def build_embed(it):
-    """Собирает карточку одного типа с игрой."""
     percent = it.get("discount_percent", 0)
     old = _fmt_price(it.get("original_price"))
     new = _fmt_price(it.get("final_price"))
@@ -151,8 +249,9 @@ def build_embed(it):
     details = it.get("_details", {})
     reviews = it.get("_reviews", {})
     players = it.get("_players")
+    score = it.get("_score", 0.0)
+    comp = it.get("_score_components", {})
 
-    # Строка цены: ~~1100 ₽~~ → 550 ₽ • скидка −50%
     if old and new:
         price_line = f"~~{old}~~ {new} • скидка −{percent}%"
     elif new:
@@ -160,7 +259,6 @@ def build_embed(it):
     else:
         price_line = f"скидка −{percent}%"
 
-    # Отзывы
     summary = (reviews.get("review_score_desc") or "").strip()
     total_reviews = reviews.get("total_reviews")
     if summary and total_reviews:
@@ -170,30 +268,28 @@ def build_embed(it):
     else:
         reviews_text = "Нет отзывов"
 
-    # Играют сейчас
     players_text = _fmt_num(players) if players is not None else "нет данных"
 
-    # Достижения
     try:
         achievements = str(details["achievements"]["total"])
     except (KeyError, TypeError):
         achievements = "нет данных"
 
-    # Релиз
     try:
         release = details["release_date"]["date"] or "нет данных"
     except (KeyError, TypeError):
         release = "нет данных"
 
-    # Жанры
     genres = ", ".join(g.get("description", "") for g in details.get("genres", []))
     if not genres:
         genres = "нет данных"
 
-    descr = f"🔥 **{price_line}**"
+    cards_text = "есть 🃏" if comp.get("cards") else "нет"
+
+    descr = f"🔥 **{price_line}**\n🤖 **Оценка бота: {score:.1f}/100**"
     short = (details.get("short_description") or "").strip()
     if short:
-        descr += f"\n\n{short[:1000]}"
+        descr += f"\n\n{short[:900]}"
 
     return {
         "title": it.get("name", "Без названия"),
@@ -203,29 +299,14 @@ def build_embed(it):
         "fields": [
             {"name": "👍 Отзывы", "value": reviews_text, "inline": True},
             {"name": "👤 Играют сейчас", "value": players_text, "inline": True},
+            {"name": "🃏 Карточки", "value": cards_text, "inline": True},
             {"name": "🏆 Достижения", "value": achievements, "inline": True},
             {"name": "📅 Релиз", "value": str(release), "inline": True},
             {"name": "🎮 Жанры", "value": genres, "inline": False},
         ],
-        "image": {"url": it.get("header_image") or it.get("large_capsule_image")
-                  or ""},
+        "image": {"url": it.get("header_image") or it.get("large_capsule_image") or ""},
         "footer": {"text": "Steam"},
     }
-
-
-def enrich(items):
-    """Догружает подробности, отзывы и он-лайн только для отправляемых игр."""
-    for it in items:
-        appid = it.get("id")
-        if not appid:
-            it["_details"] = {}
-            it["_reviews"] = {}
-            it["_players"] = None
-            continue
-        it["_details"] = fetch_details(appid)
-        it["_reviews"] = fetch_reviews(appid)
-        it["_players"] = fetch_players(appid)
-    return items
 
 
 def build_embeds(items):
@@ -237,8 +318,10 @@ def send(url, embeds):
     r.raise_for_status()
 
 
+# ---------- Каналы ----------
+
 def get_channel_discount_range(idx):
-    """Диапазон скидок канала: 0 — 100%, 1 — 80–99%, 2 — 50–79%, 3 — до 49%."""
+    """0 — 100%, 1 — 80–99%, 2 — 50–79%, 3 — до 49%."""
     if idx == 0:
         return (100, 100)
     elif idx == 1:
@@ -247,7 +330,7 @@ def get_channel_discount_range(idx):
         return (50, 79)
     elif idx == 3:
         return (0, 49)
-    return (0, 100)  # fallback для дополнительных каналов
+    return (0, 100)
 
 
 def process_channel(idx, url, all_items, max_per_run, max_per_day):
@@ -278,9 +361,21 @@ def process_channel(idx, url, all_items, max_per_run, max_per_day):
         save_seen(seen_path, seen)
         return 0
 
+    # Грубая сортировка по скидке — отбираем пул для обогащения
     fresh.sort(key=lambda it: it.get("discount_percent", 0), reverse=True)
-    take = min(max_per_run, remaining_today, len(fresh))
-    batch = enrich(fresh[:take])
+    pool = fresh[:ENRICH_LIMIT]
+    enrich(pool)
+    for it in pool:
+        it["_score"] = compute_score(it)
+
+    # Итоговая сортировка — по оценке бота (скидка + отзывы + онлайн + цена + ...)
+    pool.sort(key=lambda it: it.get("_score", 0), reverse=True)
+    best = pool[0].get("_score", 0)
+    log.info("Канал #%d: обогащено %d кандидатов, лучшая оценка %.1f",
+             idx + 1, len(pool), best)
+
+    take = min(max_per_run, remaining_today, len(pool))
+    batch = pool[:take]
 
     send(url, build_embeds(batch))
 
@@ -289,6 +384,22 @@ def process_channel(idx, url, all_items, max_per_run, max_per_day):
     log.info("Канал #%d: отправлено %d, в очереди ещё %d",
              idx + 1, take, len(fresh) - take)
     return take
+
+
+def _passes_global_filters(it):
+    percent = it.get("discount_percent") or 0
+    if percent < MIN_DISCOUNT:
+        return False
+    if not it.get("id"):
+        return False
+    if MIN_PRICE_RUB > 0:
+        try:
+            price_rub = int(it.get("original_price") or 0) / 100
+        except (TypeError, ValueError):
+            price_rub = 0
+        if price_rub < MIN_PRICE_RUB:
+            return False
+    return True
 
 
 def job():
@@ -308,9 +419,13 @@ def job():
         max_per_run = MAX_PER_RUN * (SALE_MULTIPLIER if sale else 1)
         max_per_day = MAX_PER_DAY * (SALE_MULTIPLIER if sale else 1)
 
+        filtered = [it for it in items if _passes_global_filters(it)]
+        log.info("После глобальных фильтров (скидка %d%%+, цена %d ₽+): %d",
+                 MIN_DISCOUNT, MIN_PRICE_RUB, len(filtered))
+
         total = 0
         for idx, url in enumerate(WEBHOOKS):
-            total += process_channel(idx, url, items, max_per_run, max_per_day)
+            total += process_channel(idx, url, filtered, max_per_run, max_per_day)
 
         if total == 0:
             log.info("Ни в один канал отправок не было")

@@ -45,6 +45,13 @@ def fetch_promotions():
     return data["data"]["Catalog"]["searchStore"]["elements"]
 
 
+def _parse(ts):
+    try:
+        return datetime.fromisoformat(ts.replace("Z", "+00:00"))
+    except (TypeError, ValueError, AttributeError):
+        return None
+
+
 def _offers(game, key):
     promos = game.get("promotions") or {}
     out = []
@@ -81,13 +88,6 @@ def collect_free_games(elements):
                     upcoming.append((g, start, _parse(o.get("endDate"))))
 
     return current, upcoming
-
-
-def _parse(ts):
-    try:
-        return datetime.fromisoformat(ts.replace("Z", "+00:00"))
-    except (TypeError, ValueError, AttributeError):
-        return None
 
 
 def _fmt(dt):
@@ -184,6 +184,7 @@ def job():
 
         if not new_keys:
             log.info("Новых раздач нет")
+            save_seen(seen)   # создаём/обновляем файл истории в любом случае
             return
 
         fresh_current = [(g, s, e) for g, s, e in current

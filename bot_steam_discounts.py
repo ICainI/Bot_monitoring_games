@@ -219,6 +219,7 @@ def compute_score(it):
         + W_ACHIEV * ach_score / 100
         + W_CARDS * cards_score / 100
     )
+    score = min(score, 100.0)  # страховка: оценка никогда не выше 100
     it["_score_components"] = {
         "discount": discount, "reviews_pct": reviews_pct,
         "players": players, "cards": cards_score > 0,
@@ -249,8 +250,11 @@ def build_embed(it):
     details = it.get("_details", {})
     reviews = it.get("_reviews", {})
     players = it.get("_players")
-    score = it.get("_score", 0.0)
+    score = min(it.get("_score", 0.0), 100.0)
     comp = it.get("_score_components", {})
+
+    # Ссылка на страницу игры в Steam
+    url = f"https://store.steampowered.com/app/{it.get('id')}/"
 
     # Строка цены
     if old and new:
@@ -293,15 +297,15 @@ def build_embed(it):
     if not genres:
         genres = "нет данных"
 
-    # Описание карточки
-    descr = f"🔥 **{price_line}**\n🤖 **Оценка бота: {score:.1f}/100**"
-    short = (details.get("short_description") or "").strip()
-    if short:
-        descr += f"\n\n{short[:900]}"
+    # Описание: цена, оценка и видимая ссылка на игру
+    descr = (f"🔥 **{price_line}**\n"
+             f"🤖 **Оценка бота: {score:.1f}/100**\n\n"
+             f"{(details.get('short_description') or '').strip()[:900]}\n\n"
+             f"🔗 [Открыть страницу игры в Steam]({url})")
 
-    embed = {
+    return {
         "title": it.get("name", "Без названия"),
-        "url": f"https://store.steampowered.com/app/{it.get('id')}/",
+        "url": url,
         "description": descr,
         "color": 0x1B1F22,
         "fields": [
@@ -310,14 +314,13 @@ def build_embed(it):
             {"name": "🃏 Карточки", "value": cards_text, "inline": True},
             {"name": "🏆 Достижения", "value": achievements, "inline": True},
             {"name": "📅 Релиз", "value": str(release), "inline": True},
+            # Пустышка добивает второй ряд до трёх колонок —
+            # без неё Discord иногда перемешивает сетку
+            {"name": "\u200b", "value": "\u200b", "inline": True},
             {"name": "🎮 Жанры", "value": genres, "inline": False},
         ],
         "footer": {"text": "Steam"},
     }
-    img = it.get("header_image") or it.get("large_capsule_image")
-    if img:
-        embed["image"] = {"url": img}
-    return embed
 
 
 def build_embeds(items):

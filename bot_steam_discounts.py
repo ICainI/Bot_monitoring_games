@@ -27,6 +27,12 @@ WEBHOOKS = _load_webhooks(os.getenv("WEBHOOK_URLS", ""))
 
 MAX_PER_RUN = 5     # максимум игр за один запуск в каждый канал
 MAX_PER_DAY = 20    # максимум игр за сутки в каждый канал
+SALE_MULTIPLIER = 2 # во время распродажи лимиты умножаются на это число
+
+# Порог «идёт распродажа»: столько игр со скидками должно быть в выдаче Steam.
+# В обычное время specials редко превышает пару сотен, во время распродажи их сотни и тысячи
+SALE_MIN_SPECIALS = int(os.getenv("SALE_MIN_SPECIALS", "300"))
+
 MIN_DISCOUNT = int(os.getenv("MIN_DISCOUNT", "20"))   # порог скидки, %
 
 TZ = timezone(timedelta(hours=3))   # часовой пояс сообщений (МСК)
@@ -120,14 +126,14 @@ def send(url, embeds):
     r.raise_for_status()
 
 
-def process_channel(idx, url, fresh):
-    """Отправляет в один канал до 5 новых игр с учётом его дневного лимита."""
+def process_channel(idx, url, fresh, max_per_run, max_per_day):
+    """Отправляет в один канал до max_per_run новых игр с учётом его дневного лимита."""
     seen_path, quota_path = channel_files(idx)
     seen = load_seen(seen_path)
     fresh = [it for it in fresh if str(it["id"]) not in seen]
 
     sent_today = load_quota(quota_path)
-    remaining_today = MAX_PER_DAY - sent_today
+    remaining_today = max_per_day - sent_today
     log.info("Канал #%d: отправлено сегодня %d, осталось лимита %d, новых для него %d",
              idx + 1, sent_today, remaining_today, len(fresh))
 
@@ -143,7 +149,7 @@ def process_channel(idx, url, fresh):
         save_seen(seen_path, seen)
         return 0
 
-    take = min(MAX_PER_RUN, remaining_today, len(fresh))
+    take = min(max_per_run, remaining_today, len(fresh))
     batch = fresh[:take]
 
     send(url, build_embeds(batch))
@@ -163,6 +169,14 @@ def job():
         items = fetch_specials()
         log.info("Игр со скидками в выдаче Steam: %d", len(items))
 
+        sale = len(items) >= SALE_MIN_SPECIALS
+        if sale:
+            log.info("Похоже, идёт распродажа (%d >= %d) — лимиты x%d",
+                     len(items), SALE_MIN_SPECIALS, SALE_MULTIPLIER)
+
+        max_per_run = MAX_PER_RUN * (SALE_MULTIPLIER if sale else 1)
+        max_per_day = MAX_PER_DAY * (SALE_MULTIPLIER if sale else 1)
+
         fresh = [
             it for it in items
             if (it.get("discount_percent") or 0) >= MIN_DISCOUNT and it.get("id")
@@ -173,7 +187,7 @@ def job():
 
         total = 0
         for idx, url in enumerate(WEBHOOKS):
-            total += process_channel(idx, url, fresh)
+            total += process_channel(idx, url, fresh, max_per_run, max_per_day)
 
         if total == 0:
             log.info("Ни в один канал отправок не было")

@@ -19,7 +19,7 @@ jobs:
       - run: pip install requests
       - run: python bot_epic_games_free.py
         env:
-          WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_EPIC }}
+          WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_EPIC_GAMES }}
       - name: Сохранить историю раздач
         run: |
           git config user.name "epic-bot"

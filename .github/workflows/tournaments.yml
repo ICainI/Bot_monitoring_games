@@ -17,7 +17,7 @@ jobs:
         with:
           python-version: "3.11"
       - run: pip install requests
-      - run: python bot_discord.py
+      - run: python bot_discord_cs2_raspisanie.py
         env:
           WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_TOURNAMENTS }}
           PANDASCORE_TOKEN: ${{ secrets.PANDASCORE_TOKEN }}

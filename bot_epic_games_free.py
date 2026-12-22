@@ -60,20 +60,29 @@ def _offers(game, key):
     return out
 
 
+def _is_free_offer(o):
+    """Раздача настоящая: скидка 0% (бесплатно) и цена «0» (если приходит)."""
+    if (o.get("discountSetting") or {}).get("discountPercentage") != 0:
+        return False
+    try:
+        fmt = o["discountSetting"]["fmtPrice"]
+        return fmt.get("discountPrice", "0") == "0"
+    except (KeyError, TypeError):
+        return True
+
+
 def collect_free_games(elements):
-    """Возвращает кортеж: (бесплатно сейчас, будут бесплатными позже)."""
+    """Возвращает кортеж: (бесплатно сейчас, будут бесплатными позже).
+
+    Нюанс Epic: у бесплатной игры discountPercentage == 0 (итоговая цена —
+    0% от обычной), поэтому проверяем именно ноль, а не 100.
+    """
     now = datetime.now(timezone.utc)
     current, upcoming = [], []
 
     for g in elements:
-        active = [
-            o for o in _offers(g, "promotionalOffers")
-            if (o.get("discountSetting") or {}).get("discountPercentage") == 100
-        ]
-        future = [
-            o for o in _offers(g, "upcomingPromotionalOffers")
-            if (o.get("discountSetting") or {}).get("discountPercentage") == 100
-        ]
+        active = [o for o in _offers(g, "promotionalOffers") if _is_free_offer(o)]
+        future = [o for o in _offers(g, "upcomingPromotionalOffers") if _is_free_offer(o)]
 
         for o in active:
             start = _parse(o.get("startDate"))

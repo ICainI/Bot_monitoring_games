@@ -27,6 +27,9 @@ TZ = timezone(timedelta(hours=3))             # часовой пояс сооб
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
 log = logging.getLogger("cs2_discord_bot")
 
+# Плейсхолдеры, которые PandaScore ставит вместо названий команд
+TBD_ALIASES = {"tbd", "tba", "unknown", ""}
+
 
 def load_seen():
     try:
@@ -50,6 +53,15 @@ def match_key(m):
         (o.get("opponent") or {}).get("name", "TBD") for o in m.get("opponents", [])
     )
     return f"raw_{begin}_{names}"
+
+
+def has_real_teams(m):
+    """True, если обе команды определены (не TBD и не пустые)."""
+    opponents = [o.get("opponent") or {} for o in m.get("opponents", [])]
+    names = [op.get("name", "") for op in opponents]
+    if len(names) < 2:
+        return False
+    return all(n and n.strip().lower() not in TBD_ALIASES for n in names)
 
 
 def fetch_upcoming_matches():
@@ -120,6 +132,10 @@ def job():
     try:
         matches = fetch_upcoming_matches()
         log.info("Получено матчей от API: %d", len(matches))
+
+        matches = [m for m in matches if has_real_teams(m)]
+        log.info("Матчей с определёнными командами: %d", len(matches))
+
         seen = load_seen()
 
         match_ids = {match_key(m) for m in matches}

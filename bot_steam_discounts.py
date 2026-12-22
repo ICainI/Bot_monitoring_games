@@ -14,8 +14,7 @@ def _clean_url(raw):
 
 
 def _load_webhooks(raw):
-    """Разбирает переменную со списком вебхуков через запятую или перевод строки."""
-    urls = []
+    urls = 
     for part in re.split(r"[,\n]+", raw or ""):
         url = _clean_url(part)
         if url and url not in urls:
@@ -25,17 +24,18 @@ def _load_webhooks(raw):
 
 WEBHOOKS = _load_webhooks(os.getenv("WEBHOOK_URLS", ""))
 
-MAX_PER_RUN = 5     # максимум игр за один запуск в каждый канал
-MAX_PER_DAY = 20    # максимум игр за сутки в каждый канал
-SALE_MULTIPLIER = 2 # во время распродажи лимиты умножаются на это число
+# Базовые лимиты (обычные дни)
+MAX_PER_RUN = 5
+MAX_PER_DAY = 20
+SALE_MULTIPLIER = 2
 
-# Порог «идёт распродажа»: столько игр со скидками должно быть в выдаче Steam.
-# В обычное время specials редко превышает пару сотен, во время распродажи их сотни и тысячи
+# Порог для детекта распродажи (по количеству позиций в specials)
 SALE_MIN_SPECIALS = int(os.getenv("SALE_MIN_SPECIALS", "300"))
 
-MIN_DISCOUNT = int(os.getenv("MIN_DISCOUNT", "20"))   # порог скидки, %
+# Порог минимальной скидки для попадания в любой канал (глобальный фильтр)
+MIN_DISCOUNT = int(os.getenv("MIN_DISCOUNT", "10"))
 
-TZ = timezone(timedelta(hours=3))   # часовой пояс сообщений (МСК)
+TZ = timezone(timedelta(hours=3))  # МСК
 
 API_URL = "https://store.steampowered.com/api/featuredcategories/?l=russian&cc=ru"
 
@@ -44,7 +44,6 @@ log = logging.getLogger("steam_discounts_bot")
 
 
 def channel_files(idx):
-    """Имена файлов истории и дневного лимита для конкретного канала."""
     return (f"seen_steam_discounts_{idx}.json",
             f"steam_daily_quota_{idx}.json")
 
@@ -63,7 +62,6 @@ def save_seen(path, seen):
 
 
 def load_quota(path):
-    """Сколько игр уже отправлено сегодня в канал. Полночь по МСК обнуляет."""
     try:
         with open(path, encoding="utf-8") as f:
             data = json.load(f)
@@ -83,11 +81,10 @@ def fetch_specials():
     r = requests.get(API_URL, timeout=30)
     r.raise_for_status()
     data = r.json()
-    return (data.get("specials") or {}).get("items") or []
+    return (data.get("specials") or {}).get("items") or 
 
 
 def _fmt_price(value):
-    """Цены из API приходят в копейках/центах — приводим к виду «199 ₽»."""
     try:
         rub = int(value) / 100
     except (TypeError, ValueError):
@@ -97,7 +94,7 @@ def _fmt_price(value):
 
 
 def build_embeds(items):
-    embeds = []
+    embeds = 
     for it in items:
         percent = it.get("discount_percent", 0)
         old = _fmt_price(it.get("original_price"))
@@ -126,16 +123,47 @@ def send(url, embeds):
     r.raise_for_status()
 
 
-def process_channel(idx, url, fresh, max_per_run, max_per_day):
-    """Отправляет в один канал до max_per_run новых игр с учётом его дневного лимита."""
+def get_channel_discount_range(idx):
+    """
+    Возвращает (min_pct, max_pct) для канала по его индексу.
+    Соответствие:
+      idx 0 -> 100%
+      idx 1 -> 80–99%
+      idx 2 -> 50–79%
+      idx 3 -> до 49%
+    Если каналов больше 4 — для остальных ставим диапазон 0–100 (fallback).
+    """
+    if idx == 0:
+        return (100, 100)
+    elif idx == 1:
+        return (80, 99)
+    elif idx == 2:
+        return (50, 79)
+    elif idx == 3:
+        return (0, 49)
+    else:
+        # fallback для дополнительных каналов
+        return (0, 100)
+
+
+def process_channel(idx, url, all_items, max_per_run, max_per_day):
     seen_path, quota_path = channel_files(idx)
     seen = load_seen(seen_path)
-    fresh = [it for it in fresh if str(it["id"]) not in seen]
+
+    # 1. Фильтруем по диапазону скидок для этого канала
+    min_pct, max_pct = get_channel_discount_range(idx)
+    channel_items = [
+        it for it in all_items
+        if (min_pct <= (it.get("discount_percent") or 0) <= max_pct)
+    ]
+
+    # 2. Убираем уже отправленные в этот канал
+    fresh = [it for it in channel_items if str(it["id"]) not in seen]
 
     sent_today = load_quota(quota_path)
     remaining_today = max_per_day - sent_today
-    log.info("Канал #%d: отправлено сегодня %d, осталось лимита %d, новых для него %d",
-             idx + 1, sent_today, remaining_today, len(fresh))
+    log.info("Канал #%d (%d–%d%%): отправлено сегодня %d, осталось %d, новых %d",
+             idx + 1, min_pct, max_pct, sent_today, remaining_today, len(fresh))
 
     if remaining_today <= 0:
         log.info("Канал #%d: дневной лимит исчерпан", idx + 1)
@@ -144,10 +172,13 @@ def process_channel(idx, url, fresh, max_per_run, max_per_day):
         return 0
 
     if not fresh:
-        log.info("Канал #%d: новых скидок нет", idx + 1)
+        log.info("Канал #%d: новых скидок в диапазоне нет", idx + 1)
         save_quota(quota_path, sent_today)
         save_seen(seen_path, seen)
         return 0
+
+    # Сортируем по скидке внутри канала (чтобы первыми шли самые жирные)
+    fresh.sort(key=lambda it: it.get("discount_percent", 0), reverse=True)
 
     take = min(max_per_run, remaining_today, len(fresh))
     batch = fresh[:take]
@@ -156,7 +187,7 @@ def process_channel(idx, url, fresh, max_per_run, max_per_day):
 
     save_seen(seen_path, seen | {str(it["id"]) for it in batch})
     save_quota(quota_path, sent_today + take)
-    log.info("Канал #%d: отправлено %d, в очереди ещё %d", idx + 1, take, len(fresh) - take)
+    log.info("Канал #%d: отправлено %d", idx + 1, take)
     return take
 
 
@@ -177,17 +208,16 @@ def job():
         max_per_run = MAX_PER_RUN * (SALE_MULTIPLIER if sale else 1)
         max_per_day = MAX_PER_DAY * (SALE_MULTIPLIER if sale else 1)
 
-        fresh = [
+        # Глобальный фильтр: убираем совсем мелкие скидки (например, 5%)
+        filtered = [
             it for it in items
             if (it.get("discount_percent") or 0) >= MIN_DISCOUNT and it.get("id")
         ]
-        # Самые жирные скидки — первыми
-        fresh.sort(key=lambda it: it.get("discount_percent", 0), reverse=True)
-        log.info("После порога скидки %d%%: %d", MIN_DISCOUNT, len(fresh))
+        log.info("После глобального фильтра (%d%+) осталось: %d", MIN_DISCOUNT, len(filtered))
 
         total = 0
         for idx, url in enumerate(WEBHOOKS):
-            total += process_channel(idx, url, fresh, max_per_run, max_per_day)
+            total += process_channel(idx, url, filtered, max_per_run, max_per_day)
 
         if total == 0:
             log.info("Ни в один канал отправок не было")

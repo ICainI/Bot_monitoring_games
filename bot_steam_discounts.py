@@ -164,7 +164,7 @@ def enrich(items):
 # ---------- Оценка бота ----------
 
 def _has_cards(details):
-    for cat in details.get("categories", []):
+    for cat in details.get("categories") or []:
         if cat.get("id") == 29 or "коллекционные" in (cat.get("description") or "").lower():
             return True
     return False
@@ -252,6 +252,7 @@ def build_embed(it):
     score = it.get("_score", 0.0)
     comp = it.get("_score_components", {})
 
+    # Строка цены
     if old and new:
         price_line = f"~~{old}~~ {new} • скидка −{percent}%"
     elif new:
@@ -259,6 +260,7 @@ def build_embed(it):
     else:
         price_line = f"скидка −{percent}%"
 
+    # Отзывы
     summary = (reviews.get("review_score_desc") or "").strip()
     total_reviews = reviews.get("total_reviews")
     if summary and total_reviews:
@@ -268,30 +270,36 @@ def build_embed(it):
     else:
         reviews_text = "Нет отзывов"
 
+    # Играют сейчас
     players_text = _fmt_num(players) if players is not None else "нет данных"
 
+    # Карточки Steam
+    cards_text = "есть 🃏" if comp.get("cards") else "нет"
+
+    # Достижения
     try:
         achievements = str(details["achievements"]["total"])
     except (KeyError, TypeError):
         achievements = "нет данных"
 
+    # Релиз
     try:
         release = details["release_date"]["date"] or "нет данных"
     except (KeyError, TypeError):
         release = "нет данных"
 
-    genres = ", ".join(g.get("description", "") for g in details.get("genres", []))
+    # Жанры
+    genres = ", ".join(g.get("description", "") for g in details.get("genres") or [])
     if not genres:
         genres = "нет данных"
 
-    cards_text = "есть 🃏" if comp.get("cards") else "нет"
-
+    # Описание карточки
     descr = f"🔥 **{price_line}**\n🤖 **Оценка бота: {score:.1f}/100**"
     short = (details.get("short_description") or "").strip()
     if short:
         descr += f"\n\n{short[:900]}"
 
-    return {
+    embed = {
         "title": it.get("name", "Без названия"),
         "url": f"https://store.steampowered.com/app/{it.get('id')}/",
         "description": descr,
@@ -304,9 +312,12 @@ def build_embed(it):
             {"name": "📅 Релиз", "value": str(release), "inline": True},
             {"name": "🎮 Жанры", "value": genres, "inline": False},
         ],
-        "image": {"url": it.get("header_image") or it.get("large_capsule_image") or ""},
         "footer": {"text": "Steam"},
     }
+    img = it.get("header_image") or it.get("large_capsule_image")
+    if img:
+        embed["image"] = {"url": img}
+    return embed
 
 
 def build_embeds(items):
@@ -367,6 +378,15 @@ def process_channel(idx, url, all_items, max_per_run, max_per_day):
     enrich(pool)
     for it in pool:
         it["_score"] = compute_score(it)
+
+    # Фильтр «только игры с карточками» — после обогащения, когда данные известны
+    if REQUIRE_CARDS:
+        pool = [it for it in pool if _has_cards(it.get("_details") or {})]
+        if not pool:
+            log.info("Канал #%d: игр с карточками в пуле нет", idx + 1)
+            save_quota(quota_path, sent_today)
+            save_seen(seen_path, seen)
+            return 0
 
     # Итоговая сортировка — по оценке бота (скидка + отзывы + онлайн + цена + ...)
     pool.sort(key=lambda it: it.get("_score", 0), reverse=True)

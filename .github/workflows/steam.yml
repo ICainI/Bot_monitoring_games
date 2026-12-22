@@ -2,14 +2,14 @@ name: Steam discounts
 
 on:
   schedule:
-    - cron: "0 */3 * * *"   # каждые 3 часа (00:00, 03:00, 06:00, ...)
+    - cron: "0 5,9,13,17 * * *"   # 8:00, 12:00, 16:00, 20:00 по МСК
   workflow_dispatch:
 
 permissions:
   contents: write
 
 # Прогоны идут строго по очереди: два одновременных запуска
-# перезаписали бы seen_steam.json и столкнулись бы при push
+# столкнулись бы при push истории и лимитов
 concurrency:
   group: steam-discounts
   cancel-in-progress: false
@@ -25,41 +25,27 @@ jobs:
           python-version: "3.11"
       - run: pip install requests
 
-      - name: Ensure history file exists
-        run: |
-          if [ ! -f seen_steam.json ]; then
-            echo '{}' > seen_steam.json
-            git config user.name "github-actions"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add seen_steam.json
-            git commit -m "init seen_steam.json" || true
-            git push
-          fi
-
       - name: Run bot
         run: python bot_steam_discounts.py
         env:
-          WEBHOOK_STEAM_100: ${{ secrets.WEBHOOK_STEAM_100 }}
-          WEBHOOK_STEAM_80: ${{ secrets.WEBHOOK_STEAM_80 }}
-          WEBHOOK_STEAM_50: ${{ secrets.WEBHOOK_STEAM_50 }}
-          WEBHOOK_STEAM_0: ${{ secrets.WEBHOOK_STEAM_0 }}
+          # Порядок важен: канал №1, №2, №3, №4 — в коде им соответствуют
+          # файлы seen_steam_discounts_0.json ... _3.json и их дневные лимиты
+          WEBHOOK_URLS: "${{ secrets.WEBHOOK_STEAM_100 }},${{ secrets.WEBHOOK_STEAM_80 }},${{ secrets.WEBHOOK_STEAM_50 }},${{ secrets.WEBHOOK_STEAM_0 }}"
 
-      - name: Commit seen file
+      - name: Commit history and quotas
         run: |
           git config user.name "github-actions"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          git add seen_steam.json
-          git diff --cached --quiet || git commit -m "обновил историю скидок steam"
+          git add seen_steam_discounts_*.json steam_daily_quota_*.json || true
+          git diff --cached --quiet || git commit -m "обновил историю и лимиты steam"
 
-          # Подтягиваем свежие коммиты из репозитория (например, твои правки кода,
-          # сделанные пока прогон работал) поверх нашего коммита истории
+          # Подтягиваем свежие коммиты из репозитория поверх нашего коммита истории.
+          # -X theirs: при конфликте побеждает версия из коммита бота (она свежее)
           git fetch origin main
-          if ! git rebase origin/main; then
-            # Если история скидок конфликтует — оставляем самую свежую версию (нашу)
-            git checkout --theirs -- seen_steam.json
-            git add seen_steam.json
-            GIT_EDITOR=true git rebase --continue
+          if ! git rebase origin/main -X theirs; then
+            git rebase --abort
+            exit 1
           fi
 
           git push origin main

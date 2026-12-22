@@ -105,7 +105,7 @@ def _fmt(dt):
 
 def _image(game):
     # Приоритет: широкая витрина -> фоновая -> любая
-    priority = {"OfferImageWide", "DieselStoreFrontWide", "OfferImageTall", "Thumbnail"}
+    priority = ("OfferImageWide", "DieselStoreFrontWide", "OfferImageTall", "Thumbnail")
     images = sorted(
         game.get("keyImages") or [],
         key=lambda img: (priority.index(img.get("type", ""))

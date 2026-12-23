@@ -9,8 +9,8 @@ import xml.etree.ElementTree as ET
 
 import requests
 
-STATE_FILE = "daily_content_state.json"
-LIBRARY_FILE = "word_library.json"
+STATE_FILE = "data/daily_content_state.json"
+LIBRARY_FILE = "data/word_library.json"
 
 # --- Источники ---
 MEME_SUBREDDIT = os.getenv("MEME_SUBREDDIT", "Pikabu")

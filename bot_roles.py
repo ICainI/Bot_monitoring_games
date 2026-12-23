@@ -93,6 +93,55 @@ def save_state(state):
         json.dump(state, f, ensure_ascii=False)
 
 
+# ---------- НИКНЕЙМЫ: только администраторы ----------
+
+def _strip_nickname_permissions(perms):
+    """Убирает у набора разрешений смену и управление никнеймами.
+
+    Возвращает (permissions, было_ли_изменение).
+    """
+    changed = False
+    # Смена СВОЕГО никнейма — то самое право, что позволяет юзеру переименовывать себя
+    if perms.change_nickname:
+        perms.change_nickname = False
+        changed = True
+    # Управление НИКНЕЙМАМИ ДРУГИХ — тоже отбираем: менять ник другим пусть могут только админы
+    if perms.manage_nicknames:
+        perms.manage_nicknames = False
+        changed = True
+    return perms, changed
+
+
+async def sync_role_permissions(guild, all_roles):
+    """У управляемых ролей забирает права менять никнеймы (себе и другим).
+
+    Эти права — серверные: их нельзя закрыть через пермишены канала,
+    поэтому правится сама роль. У кого остаётся право — только админские
+    роли и роли с флагом «Администратор».
+    """
+    me = guild.me
+    for role in all_roles.values():
+        if role.is_default():
+            continue  # @everyone — базовая роль, её не трогаем
+        if role.permissions.administrator:
+            log.warning("Роль %s с флагом «Администратор» — запрет никнеймов невозможен", role.name)
+            continue
+        perms, changed = _strip_nickname_permissions(role.permissions)
+        if not changed:
+            continue  # права уже сняты раньше — не дёргаем API зря
+        if role >= me.top_role:
+            log.warning("Роль %s выше роли бота — не могу менять её разрешения", role.name)
+            continue
+        try:
+            await role.edit(
+                permissions=perms,
+                reason="Только администраторы могут менять никнеймы",
+            )
+            log.info("Роль %s: запрещена смена никнеймов", role.name)
+        except discord.Forbidden:
+            log.warning("Нет прав «Управление ролями» — не смог изменить разрешения роли %s", role.name)
+
+
 async def ensure_roles(guild):
     """Создаёт все 15 ролей, возвращает словарь имя -> роль."""
     existing = {r.name: r for r in guild.roles}
@@ -226,6 +275,7 @@ async def main():
             for guild in client.guilds:
                 log.info("Сервер: %s (%d участников)", guild.name, len(guild.members))
                 roles = await ensure_roles(guild)
+                await sync_role_permissions(guild, roles)  # запрет никнеймов для управляемых ролей
                 await sync_members(guild, roles)
                 await sync_channels(guild, roles)
         except Exception:

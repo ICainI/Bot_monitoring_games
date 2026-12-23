@@ -57,7 +57,7 @@ REVIEWS_URL = "https://store.steampowered.com/appreviews/{appid}"
 PLAYERS_URL = ("https://api.steampowered.com/"
                "ISteamUserStats/GetNumberOfCurrentPlayers/v1/")
 
-STATE_FILE = "steam_state.json"
+STATE_FILE = "data/steam_state.json"
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
 log = logging.getLogger("steam_discounts_bot")

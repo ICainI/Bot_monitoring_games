@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 
 import discord
 
-STATE_FILE = "guild_points.json"
+STATE_FILE = "data/guild_points.json"
 
 # ================== ПРОГРЕССИЯ ==================
 BASE_POINTS = 1400   # порог перехода с роли 1 на роль 2

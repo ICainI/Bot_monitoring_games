@@ -9,7 +9,7 @@ permissions:
   contents: write
 
 # Прогоны идут строго по очереди: два одновременных запуска
-# столкнулись бы при push истории и лимитов
+# столкнулись бы при push состояния
 concurrency:
   group: steam-discounts
   cancel-in-progress: false
@@ -28,19 +28,19 @@ jobs:
       - name: Run bot
         run: python bot_steam_discounts.py
         env:
-          # Порядок важен: канал №1, №2, №3, №4 — в коде им соответствуют
-          # файлы seen_steam_discounts_0.json ... _3.json и их дневные лимиты
+          # Порядок важен: канал №1 (100%), №2 (80–99%), №3 (50–79%), №4 (до 49%).
+          # Каждому в steam_state.json соответствует своя секция channels."0"..."3"
           WEBHOOK_URLS: "${{ secrets.WEBHOOK_STEAM_100 }},${{ secrets.WEBHOOK_STEAM_80 }},${{ secrets.WEBHOOK_STEAM_50 }},${{ secrets.WEBHOOK_STEAM_0 }}"
 
-      - name: Commit history and quotas
+      - name: Commit state
         run: |
           git config user.name "github-actions"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          git add seen_steam_discounts_*.json steam_daily_quota_*.json || true
-          git diff --cached --quiet || git commit -m "обновил историю и лимиты steam"
+          git add steam_state.json
+          git diff --cached --quiet || git commit -m "обновил состояние steam"
 
-          # Подтягиваем свежие коммиты из репозитория поверх нашего коммита истории.
+          # Подтягиваем свежие коммиты из репозитория поверх нашего коммита состояния.
           # -X theirs: при конфликте побеждает версия из коммита бота (она свежее)
           git fetch origin main
           if ! git rebase origin/main -X theirs; then

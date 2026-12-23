@@ -26,7 +26,7 @@ jobs:
       - run: pip install requests
 
       - name: Run bot
-        run: python bot_steam_discounts.py
+        run: python Bot/bot_steam_discounts.py
         env:
           # Порядок важен: канал №1 (100%), №2 (80–99%), №3 (50–79%), №4 (до 49%).
           # Каждому в steam_state.json соответствует своя секция channels."0"..."3"

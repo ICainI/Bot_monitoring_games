@@ -15,7 +15,7 @@ def _clean_url(raw):
 
 WEBHOOK_URL = _clean_url(os.getenv("WEBHOOK_URL", ""))
 
-SEEN_FILE = "seen_epic_free.json"   # история уже отправленных раздач
+SEEN_FILE = "data/seen_epic_free.json"   # история уже отправленных раздач
 TZ = timezone(timedelta(hours=3))   # часовой пояс сообщений (МСК)
 
 API_URL = ("https://store-site-backend-static.ak.epicgames.com/"

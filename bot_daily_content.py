@@ -17,8 +17,8 @@ NEWS_RSS = os.getenv("NEWS_RSS", "https://rss.stopgame.ru/rss_news.xml")
 NEWS_RSS_FALLBACK = os.getenv("NEWS_RSS_FALLBACK", "https://www.igromania.ru/rss/news-game.rss")
 NEWS_MAX = int(os.getenv("NEWS_MAX", "5"))
 NEWS_FULL_LIMIT = 3800          # максимум текста статьи в карточке (лимит embed 4096)
-WORD_MAX_TRIES = 6              # сколько словарных статей перебрать за прогон
-WORD_DEF_LIMIT = 1300           # максимум текста определения
+WORD_MAX_TRIES = 10             # сколько кандидатов проверить с парсингом определений
+WORD_DEF_LIMIT = 1300           # максимум текста определений
 
 USER_AGENT = "DailyContentBot/1.0 (GitHub Actions; Discord roles bot)"
 
@@ -166,10 +166,9 @@ def run_meme(state):
     return True
 
 
-# ---------- 2. Слово дня (ру Викисловарь) ----------
+# ---------- 2. Слово дня (русский Викисловарь) ----------
 
 WIKT_API = "https://ru.wiktionary.org/w/api.php"
-WIKI_API = "https://ru.wikipedia.org/w/api.php"
 
 
 def _is_word_title(t):
@@ -197,19 +196,16 @@ def _clean_wiki_markup(t):
 
 
 def _definitions_from_wikitext(wikitext, max_defs=3):
-    """Вытаскивает определения из секции «Значение» русской части статьи."""
-    m = re.search(r"^==\s*Рус(?:ский|ский)\s*==", wikitext, re.M)
-    seg = wikitext[m.end():] if m else wikitext
-
-    m2 = re.search(r"^===\s*Значение\s*===\s*$", seg, re.M)
-    if not m2:
+    """Определения из русской части статьи: строки списка '#' до конца секции."""
+    m = re.search(r"^==\s*Русский\s*==\s*$", wikitext, re.M)
+    if not m:
         return []
-    rest = seg[m2.end():]
-    nxt = re.search(r"^===\s", rest, re.M)
-    defs_seg = rest[:nxt.start()] if nxt else rest
+    rest = wikitext[m.end():]
+    nxt = re.search(r"^==\s*[^=]", rest, re.M)
+    ru_seg = rest[:nxt.start()] if nxt else rest
 
     defs = []
-    for line in defs_seg.split("\n"):
+    for line in ru_seg.split("\n"):
         line = line.strip()
         if not line.startswith("#") or line.startswith("#:"):
             continue
@@ -221,72 +217,117 @@ def _definitions_from_wikitext(wikitext, max_defs=3):
     return defs
 
 
-def fetch_wikt_page(title):
-    r = requests.get(WIKT_API,
-                     params={"action": "parse", "page": title,
-                             "prop": "wikitext", "format": "json"},
-                     headers={"User-Agent": USER_AGENT},
-                     timeout=30)
+def _fetch_wikt(params):
+    r = requests.get(WIKT_API, params=params,
+                     headers={"User-Agent": USER_AGENT}, timeout=30)
     r.raise_for_status()
-    return ((r.json().get("parse") or {}).get("wikitext") or {}).get("*") or ""
+    return r.json()
 
 
-def fetch_wikt_random_titles(limit=40):
-    r = requests.get(WIKT_API,
-                     params={"action": "query", "generator": "random",
-                             "grnnamespace": "0", "grnlimit": str(limit),
-                             "prop": "titles", "format": "json"},
-                     headers={"User-Agent": USER_AGENT},
-                     timeout=30)
-    r.raise_for_status()
-    pages = (r.json().get("query") or {}).get("pages") or {}
-    return [p["title"] for p in pages.values() if p.get("title")]
+def fetch_random_words(rounds=3):
+    """Случайные статьи Викисловаря сразу с вики-текстом (лимит random — 20 за запрос)."""
+    pages = {}
+    for _ in range(rounds):
+        try:
+            data = _fetch_wikt({
+                "action": "query", "generator": "random",
+                "grnnamespace": "0", "grnlimit": "20",
+                "prop": "revisions", "rvprop": "content", "rvslots": "main",
+                "format": "json"})
+            for p in ((data.get("query") or {}).get("pages") or {}).values():
+                if p.get("title"):
+                    rev = (p.get("revisions") or [{}])[0]
+                    slots = (rev.get("slots") or {}).get("main") or {}
+                    pages[p["title"]] = slots.get("*") or ""
+        except Exception as e:
+            log.warning("Слово дня: random-запрос не удался (%s)", e)
+    return pages
+
+
+def fetch_category_word():
+    """Гарантированный запасной путь: случайное слово из категории
+    «Русские существительные» (там почти всегда есть определения)."""
+    letter = random.choice("абвгдежзийклмнопрстуфхцчшщыэюя")
+    data = _fetch_wikt({
+        "action": "query", "list": "categorymembers",
+        "cmtitle": "Категория:Русские существительные",
+        "cmstartsortkeyprefix": letter, "cmlimit": "100",
+        "cmprop": "title", "format": "json"})
+    members = [m["title"] for m in
+               ((data.get("query") or {}).get("categorymembers") or [])
+               if m.get("title")]
+    if not members:
+        return {}
+    title = random.choice(members)
+    try:
+        data = _fetch_wikt({
+            "action": "parse", "page": title,
+            "prop": "wikitext", "format": "json"})
+        wikitext = ((data.get("parse") or {}).get("wikitext") or {}).get("*") or ""
+        return {title: wikitext} if wikitext else {}
+    except Exception as e:
+        log.warning("Слово дня: страница «%s» не скачалась (%s)", title, e)
+        return {}
 
 
 def run_word(state):
     seen = seen_set(state, "word_seen")
 
-    titles = fetch_wikt_random_titles()
-    candidates = [t for t in titles
+    pages = fetch_random_words()
+    candidates = [t for t in pages
                   if _is_word_title(t) and t not in seen]
-    log.info("Слово дня: Викисловарь вернул %d статей, кандидатов %d",
-             len(titles), len(candidates))
+    log.info("Слово дня: random дал %d статей, кириллических кандидатов %d",
+             len(pages), len(candidates))
 
+    picked = None
     for title in candidates[:WORD_MAX_TRIES]:
-        try:
-            wikitext = fetch_wikt_page(title)
-        except Exception as e:
-            log.warning("Слово дня: не удалось получить «%s» (%s)", title, e)
-            continue
+        defs = _definitions_from_wikitext(pages[title])
+        if defs:
+            picked = (title, defs)
+            break
 
-        defs = _definitions_from_wikitext(wikitext)
-        if not defs:
-            continue
+    # Запасной путь: категория «Русские существительные» — там слово
+    # почти наверняка с определением
+    if picked is None:
+        log.info("Слово дня: random не дал определений — беру из категории")
+        for _ in range(3):
+            cat_pages = fetch_category_word()
+            for title, wikitext in cat_pages.items():
+                if title in seen or not _is_word_title(title):
+                    continue
+                defs = _definitions_from_wikitext(wikitext)
+                if defs:
+                    picked = (title, defs)
+                    break
+            if picked:
+                break
 
-        word = title.split("(")[0].strip() or title
-        page_url = (f"https://ru.wiktionary.org/wiki/"
-                    f"{requests.utils.quote(title.replace(' ', '_'))}")
+    if picked is None:
+        log.warning("Слово дня: ни random, ни категория не дали определения — пропуск прогона")
+        return False
 
-        body = "\n".join(f"— {d}" for d in defs)[:WORD_DEF_LIMIT]
-        descr = (f"📖 **{word}**\n\n{body}\n\n"
-                 f"🔗 [Читать в Викисловаре]({page_url})")
+    title, defs = picked
+    word = title.split("(")[0].strip() or title
+    page_url = (f"https://ru.wiktionary.org/wiki/"
+                f"{requests.utils.quote(title.replace(' ', '_'))}")
 
-        embed = {
-            "title": "🎲 Слово дня: " + word[:240],
-            "url": page_url,
-            "description": descr[:4000],
-            "color": 0x57C7A3,
-            "footer": {"text": "Викисловарь • слово дня"},
-        }
-        send_embed(os.getenv("WORD_TARGET", ""), embed, "канал слова дня")
+    body = "\n".join(f"— {d}" for d in defs)[:WORD_DEF_LIMIT]
+    descr = (f"📖 **{word}**\n\n{body}\n\n"
+             f"🔗 [Читать в Викисловаре]({page_url})")
 
-        remember(state, "word_seen", [title])
-        save_state(state)
-        log.info("Слово дня отправлено: %s", word)
-        return True
+    embed = {
+        "title": "🎲 Слово дня: " + word[:240],
+        "url": page_url,
+        "description": descr[:4000],
+        "color": 0x57C7A3,
+        "footer": {"text": "Викисловарь • слово дня"},
+    }
+    send_embed(os.getenv("WORD_TARGET", ""), embed, "канал слова дня")
 
-    log.info("Слово дня: словарных статей с определениями не нашлось")
-    return False
+    remember(state, "word_seen", [title])
+    save_state(state)
+    log.info("Слово дня отправлено: %s", word)
+    return True
 
 
 # ---------- 3. Игровые новости (полный текст статьи) ----------

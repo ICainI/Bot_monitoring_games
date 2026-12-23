@@ -16,9 +16,10 @@ MEME_SUBREDDIT = os.getenv("MEME_SUBREDDIT", "Pikabu")
 NEWS_RSS = os.getenv("NEWS_RSS", "https://rss.stopgame.ru/rss_news.xml")
 NEWS_RSS_FALLBACK = os.getenv("NEWS_RSS_FALLBACK", "https://www.igromania.ru/rss/news-game.rss")
 NEWS_MAX = int(os.getenv("NEWS_MAX", "5"))
-WORD_MIN_LEN = int(os.getenv("WORD_MIN_LEN", "120"))
+NEWS_FULL_LIMIT = 3800          # максимум текста статьи в карточке (лимит embed 4096)
+WORD_MAX_TRIES = 6              # сколько словарных статей перебрать за прогон
+WORD_DEF_LIMIT = 1300           # максимум текста определения
 
-# User-Agent по правилам Wikimedia: имя/версия + кто владелец
 USER_AGENT = "DailyContentBot/1.0 (GitHub Actions; Discord roles bot)"
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
@@ -165,56 +166,117 @@ def run_meme(state):
     return True
 
 
-# ---------- 2. Слово дня ----------
+# ---------- 2. Слово дня (ру Викисловарь) ----------
 
-def fetch_wiki_pages():
-    """Один запрос к action API: 50 случайных статей сразу с вводным текстом."""
-    r = requests.get(
-        "https://ru.wikipedia.org/w/api.php",
-        params={"action": "query", "generator": "random",
-                "grnnamespace": "0", "grnlimit": "50",
-                "prop": "extracts", "exintro": "1", "explaintext": "1",
-                "exlimit": "max", "format": "json"},
-        headers={"User-Agent": USER_AGENT},
-        timeout=30)
+WIKT_API = "https://ru.wiktionary.org/w/api.php"
+WIKI_API = "https://ru.wikipedia.org/w/api.php"
+
+
+def _is_word_title(t):
+    if len(t) < 3:
+        return False
+    if t.isupper():
+        return False  # аббревиатуры типа СССР
+    if re.search(r"(список|значения|категория|википроект)", t.lower()):
+        return False
+    # только кириллица, дефисы и пробелы — настоящие русские слова
+    return bool(re.fullmatch(r"[А-ЯЁа-яё][А-ЯЁа-яё\- ]{2,}", t))
+
+
+def _clean_wiki_markup(t):
+    t = re.sub(r"<!--.*?-->", "", t, flags=re.S)
+    while "{{" in t and "}}" in t:
+        new = re.sub(r"\{\{[^{}]*\}\}", "", t)
+        if new == t:
+            break
+        t = new
+    t = re.sub(r"\[\[(?:[^\[\]|]*\|)?([^\[\]|]*)\]\]", r"\1", t)
+    t = re.sub(r"'''?", "", t)
+    t = html.unescape(t)
+    return re.sub(r"\s+", " ", t).strip()
+
+
+def _definitions_from_wikitext(wikitext, max_defs=3):
+    """Вытаскивает определения из секции «Значение» русской части статьи."""
+    m = re.search(r"^==\s*Рус(?:ский|ский)\s*==", wikitext, re.M)
+    seg = wikitext[m.end():] if m else wikitext
+
+    m2 = re.search(r"^===\s*Значение\s*===\s*$", seg, re.M)
+    if not m2:
+        return []
+    rest = seg[m2.end():]
+    nxt = re.search(r"^===\s", rest, re.M)
+    defs_seg = rest[:nxt.start()] if nxt else rest
+
+    defs = []
+    for line in defs_seg.split("\n"):
+        line = line.strip()
+        if not line.startswith("#") or line.startswith("#:"):
+            continue
+        d = _clean_wiki_markup(line.lstrip("#").strip())
+        if len(d) >= 10 and d not in defs:
+            defs.append(d)
+        if len(defs) >= max_defs:
+            break
+    return defs
+
+
+def fetch_wikt_page(title):
+    r = requests.get(WIKT_API,
+                     params={"action": "parse", "page": title,
+                             "prop": "wikitext", "format": "json"},
+                     headers={"User-Agent": USER_AGENT},
+                     timeout=30)
+    r.raise_for_status()
+    return ((r.json().get("parse") or {}).get("wikitext") or {}).get("*") or ""
+
+
+def fetch_wikt_random_titles(limit=40):
+    r = requests.get(WIKT_API,
+                     params={"action": "query", "generator": "random",
+                             "grnnamespace": "0", "grnlimit": str(limit),
+                             "prop": "titles", "format": "json"},
+                     headers={"User-Agent": USER_AGENT},
+                     timeout=30)
     r.raise_for_status()
     pages = (r.json().get("query") or {}).get("pages") or {}
-    return list(pages.values())
-
-
-def _interesting(title, extract):
-    if len(extract) < WORD_MIN_LEN:
-        return False
-    if re.search(r"(список|значения|год\b|\d{3,})", title.lower()):
-        return False
-    return True
+    return [p["title"] for p in pages.values() if p.get("title")]
 
 
 def run_word(state):
     seen = seen_set(state, "word_seen")
-    pages = fetch_wiki_pages()
-    log.info("Слово дня: Википедия вернула %d статей", len(pages))
 
-    for p in pages:
-        title = (p.get("title") or "").strip()
-        extract = (p.get("extract") or "").strip()
-        if not title or title in seen:
+    titles = fetch_wikt_random_titles()
+    candidates = [t for t in titles
+                  if _is_word_title(t) and t not in seen]
+    log.info("Слово дня: Викисловарь вернул %d статей, кандидатов %d",
+             len(titles), len(candidates))
+
+    for title in candidates[:WORD_MAX_TRIES]:
+        try:
+            wikitext = fetch_wikt_page(title)
+        except Exception as e:
+            log.warning("Слово дня: не удалось получить «%s» (%s)", title, e)
             continue
-        if not _interesting(title, extract):
+
+        defs = _definitions_from_wikitext(wikitext)
+        if not defs:
             continue
 
         word = title.split("(")[0].strip() or title
-        page_url = f"https://ru.wikipedia.org/wiki/{requests.utils.quote(title.replace(' ', '_'))}"
+        page_url = (f"https://ru.wiktionary.org/wiki/"
+                    f"{requests.utils.quote(title.replace(' ', '_'))}")
 
-        descr = f"📖 {word}\n\n{extract[:1200]}"
-        descr += "\n\n🔗 [Читать на Википедии](" + page_url + ")"
+        body = "\n".join(f"— {d}" for d in defs)[:WORD_DEF_LIMIT]
+        descr = (f"📖 **{word}**\n\n{body}\n\n"
+                 f"🔗 [Читать в Викисловаре]({page_url})")
 
         embed = {
             "title": "🎲 Слово дня: " + word[:240],
             "url": page_url,
             "description": descr[:4000],
             "color": 0x57C7A3,
-            "footer": {"text": "Википедия • случайная статья"},
+            "footer": {"text": "Викисловарь • слово дня"},
         }
         send_embed(os.getenv("WORD_TARGET", ""), embed, "канал слова дня")
 
@@ -223,11 +285,11 @@ def run_word(state):
         log.info("Слово дня отправлено: %s", word)
         return True
 
-    log.info("Слово дня: подходящих статей не нашлось")
+    log.info("Слово дня: словарных статей с определениями не нашлось")
     return False
 
 
-# ---------- 3. Игровые новости ----------
+# ---------- 3. Игровые новости (полный текст статьи) ----------
 
 def _local_tag(tag):
     return tag.rsplit("}", 1)[-1]
@@ -247,31 +309,52 @@ def parse_rss(xml_text):
                 "guid": fields.get("guid") or fields["link"],
                 "title": re.sub(r"<[^>]+>", "", fields["title"]).strip(),
                 "link": fields["link"].split("?", 1)[0],
-                "text": html.unescape(re.sub(r"<[^>]+>", "", fields.get("description") or "")).strip(),
+                "text": html.unescape(re.sub(r"<[^>]+>", "",
+                                             fields.get("description") or "")).strip(),
             })
     return items
+
+
+def _clean_rss_teaser(text):
+    """Убирает хвосты «[…]», «Читать далее» из короткого описания RSS."""
+    text = re.sub(r"\[…\]\s*$", "", text).strip()
+    text = re.sub(r"(Читать далее|Читать полностью|Подробнее).*", "", text, flags=re.I).strip()
+    return text
+
+
+def fetch_full_article(url):
+    """Скачивает страницу новости и вытаскивает текст абзацев."""
+    r = requests.get(url, headers={"User-Agent": USER_AGENT}, timeout=30)
+    r.raise_for_status()
+
+    paras = []
+    for p in re.findall(r"<p\b[^>]*>(.*?)</p>", r.text, re.S | re.I):
+        t = re.sub(r"<[^>]+>", "", p)
+        t = html.unescape(t).strip()
+        if len(t) >= 50:  # отсекаем кнопки, подписи и прочий мусор
+            paras.append(t)
+    return "\n\n".join(paras)
 
 
 def run_news(state):
     seen = seen_set(state, "news_seen")
 
-    rss_text, source_name, source_url = None, None, None
+    items, source_name = None, None
     for url, name in ((NEWS_RSS, "StopGame"), (NEWS_RSS_FALLBACK, "Игромания")):
         try:
             r = requests.get(url, headers={"User-Agent": USER_AGENT}, timeout=30)
             r.raise_for_status()
-            items = parse_rss(r.text)
-            if items:
-                rss_text, source_name, source_url = r.text, name, url
+            parsed = parse_rss(r.text)
+            if parsed:
+                items, source_name = parsed, name
                 break
             log.warning("Новости: %s вернул 0 позиций", name)
         except Exception as e:
             log.warning("Новости: %s недоступен (%s)", name, e)
 
-    if rss_text is None:
+    if not items:
         raise RuntimeError("ни один источник новостей не ответил")
 
-    items = parse_rss(rss_text)
     log.info("Новости: %s вернул %d позиций", source_name, len(items))
 
     fresh = [it for it in items if it["guid"] not in seen][:NEWS_MAX]
@@ -280,17 +363,30 @@ def run_news(state):
         return False
 
     for it in fresh:
+        # Полный текст статьи: если страница отдалась — в карточку идёт он,
+        # если нет — короткий анонс из ленты
+        try:
+            full = fetch_full_article(it["link"])
+        except Exception as e:
+            log.warning("Новости: статья %s не скачалась (%s)", it["link"], e)
+            full = ""
+
+        text = full or _clean_rss_teaser(it["text"])
+        domain = re.match(r"https?://([^/]+)", it["link"])
+        domain = domain.group(1) if domain else source_name
+
         embed = {
             "title": it["title"][:250],
-            "url": it["link"],
+            "url": it["link"],  # клик по заголовку ведёт на первоисточник
             "color": 0xE67E22,
-            "footer": {"text": f"{source_name} • игровые новости"},
+            "description": text[:NEWS_FULL_LIMIT],
+            "footer": {"text": f"{source_name} • {domain}"},
         }
-        if it["text"]:
-            embed["description"] = it["text"][:900]
         send_embed(os.getenv("NEWS_TARGET", ""), embed, "канал новостей")
         remember(state, "news_seen", [it["guid"]])
         save_state(state)
+        log.info("Новость отправлена: %s (%s текст)",
+                 it["title"][:60], "полный" if full else "короткий")
 
     log.info("Отправлено новостей: %d", len(fresh))
     return True

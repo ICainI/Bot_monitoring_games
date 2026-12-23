@@ -23,7 +23,7 @@ def _clean_url(raw):
 API_KEY = _clean(os.getenv("PANDASCORE_TOKEN", ""))
 WEBHOOK_URL = _clean_url(os.getenv("WEBHOOK_URL", ""))
 
-SEEN_FILE = "seen_tournaments_discord.json"   # история уже отправленных матчей
+SEEN_FILE = "data/seen_tournaments_discord.json"   # история уже отправленных матчей
 TZ = timezone(timedelta(hours=3))             # часовой пояс сообщений (МСК)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")

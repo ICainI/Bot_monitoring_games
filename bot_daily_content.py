@@ -5,92 +5,36 @@ import random
 import re
 import sys
 from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
+from html import unescape
+from urllib.parse import quote, urlparse
 
 import requests
 
-# ================== ЦЕЛИ ОТПРАВКИ ==================
-# Формат значения: либо URL вебхука, либо "ID_КАНАЛА:название".
-# Если переменная окружения не задана — берутся каналы по умолчанию ниже.
-# Для отправки по ID нужен DISCORD_BOT_TOKEN и бот на сервере.
-MEME_TARGET = os.getenv("MEME_TARGET") or "1585099457366851664:мем-дня"
-WORD_TARGET = os.getenv("WORD_TARGET") or "1585099421543301172:слово-дня"
-NEWS_TARGET = os.getenv("NEWS_TARGET") or "1585099360319045713:игровые-новости"
-
-# ================== НАСТРОЙКИ ==================
-MEME_SUBREDDIT = os.getenv("MEME_SUBREDDIT", "memes")
-NEWS_RSS = os.getenv("NEWS_RSS", "https://rss.stopgame.ru/rss_news.xml")
-NEWS_MAX = int(os.getenv("NEWS_MAX", "5"))   # сколько новостей за прогон
-
 STATE_FILE = "daily_content_state.json"
+UA = "DailyContentBot/1.0 (discord bot; github actions)"
+DISCORD_API = "https://discord.com/api/v10"
 
-MEME_API_URL = f"https://www.reddit.com/r/{MEME_SUBREDDIT}/hot.json?limit=15"
-MEME_API_HEADERS = {"User-Agent": "discord-daily-bot/1.0"}
-MEME_FALLBACK_URL = "https://meme-api.com/gimme/" + MEME_SUBREDDIT
-WIKI_RANDOM_URL = ("https://ru.wikipedia.org/api/rest_v1/page/random/summary")
-NEWS_TIMEOUT = 30
+TZ = timezone.utc
+
+# ---------- Цели отправки (env перебивает дефолт) ----------
+MEME_TARGET = os.getenv("MEME_TARGET", "1585099457366851664")   # мем-дня
+WORD_TARGET = os.getenv("WORD_TARGET", "1585099421543301172")   # слово-дня
+NEWS_TARGET = os.getenv("NEWS_TARGET", "1585099360319045713")   # игровые-новости
+
+# ---------- Источники ----------
+# Русскоязычные сабреддиты: пробуем по очереди, первый успешный — берём оттуда
+MEME_SUBREDDITS = [s.strip() for s in os.getenv("MEME_SUBREDDITS", "Pikabu").split(",") if s.strip()]
+NEWS_RSS = os.getenv("NEWS_RSS", "https://rss.stopgame.ru/rss_news.xml")
+NEWS_MAX = int(os.getenv("NEWS_MAX", "5"))
+
+NEWS_TEXT_LIMIT = 3500   # максимум символов текста новости (лимит embed — 4096)
+WORD_TEXT_LIMIT = 1200
+
+DISCORD_BOT_TOKEN = os.getenv("DISCORD_BOT_TOKEN", "").strip()
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
 log = logging.getLogger("daily_content_bot")
-
-
-# ---------- Цели: вебхук или канал по ID ----------
-
-def _clean_url(raw):
-    m = re.search(r"https?://[^\s\"'`<>]+", raw or "")
-    return m.group(0) if m else ""
-
-
-def parse_target(raw):
-    """Разбирает цель: вебхук (url) или канал по ID ('ID:название')."""
-    raw = (raw or "").strip()
-    url = _clean_url(raw)
-    if url:
-        return {"webhook": url, "channel_id": None, "name": "webhook"}
-    m = re.match(r"^(\d{5,25})\s*[:\s]\s*(.+)$", raw)
-    if m:
-        return {"webhook": None, "channel_id": m.group(1), "name": m.group(2).strip()}
-    m = re.match(r"^(\d{5,25})$", raw)
-    if m:
-        return {"webhook": None, "channel_id": m.group(1), "name": m.group(1)}
-    return None
-
-
-TOKEN = os.getenv("DISCORD_BOT_TOKEN", "").strip()
-
-
-def _api_headers():
-    h = {"Authorization": f"Bot {TOKEN}"}
-    return h
-
-
-def send_via_bot(channel_id, payloads):
-    """Отправка сообщений в канал по его ID через бота."""
-    base = f"https://discord.com/api/v10/channels/{channel_id}/messages"
-    for i, payload in enumerate(payloads):
-        r = requests.post(base, headers=_api_headers(), json=payload,
-                          timeout=NEWS_TIMEOUT)
-        r.raise_for_status()
-        if i < len(payloads) - 1:
-            import time
-            time.sleep(0.7)  # рейт-лимит Discord
-
-
-def send_target(target, payloads):
-    """Отправляет payloads в цель: через вебхук или через бота по ID канала."""
-    if target is None:
-        raise ValueError("Не удалось разобрать цель отправки")
-    if target["webhook"]:
-        for i, payload in enumerate(payloads):
-            r = requests.post(target["webhook"], json=payload, timeout=NEWS_TIMEOUT)
-            r.raise_for_status()
-            if i < len(payloads) - 1:
-                import time
-                time.sleep(0.7)
-    else:
-        if not TOKEN:
-            raise RuntimeError(
-                f"Канал {target['name']} задан по ID, но не задан DISCORD_BOT_TOKEN")
-        send_via_bot(target["channel_id"], payloads)
 
 
 # ---------- Состояние ----------
@@ -101,224 +45,335 @@ def load_state():
             data = json.load(f)
         if not isinstance(data, dict):
             raise ValueError
-        return data
     except (FileNotFoundError, ValueError, TypeError):
-        return {}
+        data = {}
+    data.setdefault("news_seen", [])
+    data.setdefault("word_seen", [])
+    return data
 
 
 def save_state(state):
     with open(STATE_FILE, "w", encoding="utf-8") as f:
-        json.dump(state, f, ensure_ascii=False, indent=2)
+        json.dump(state, f, ensure_ascii=False)
 
 
-# ---------- 1. Мем дня ----------
+def remember(state, key, value, keep=500):
+    seen = state.get(key) or []
+    if value not in seen:
+        seen.append(value)
+    state[key] = seen[-keep:]
+
+
+# ---------- HTTP и отправка ----------
+
+def http_get(url, **kw):
+    kw.setdefault("headers", {"User-Agent": UA})
+    kw.setdefault("timeout", 25)
+    return requests.get(url, **kw)
+
+
+def send(target, embeds):
+    """Отправляет embed-сообщения в вебхук или канал по ID (через токен бота)."""
+    target = (target or "").strip()
+    if not target:
+        raise RuntimeError("Не задан канал/вебхук для отправки")
+    if target.startswith("http"):
+        r = requests.post(target, json={"embeds": embeds}, timeout=30)
+    else:
+        if not DISCORD_BOT_TOKEN:
+            raise RuntimeError("Отправка по ID канала требует DISCORD_BOT_TOKEN")
+        r = requests.post(
+            f"{DISCORD_API}/channels/{target}/messages",
+            headers={"Authorization": f"Bot {DISCORD_BOT_TOKEN}"},
+            json={"embeds": embeds},
+            timeout=30,
+        )
+    r.raise_for_status()
+
+
+# ---------- Общая обработка текста ----------
+
+def clean_text(raw):
+    s = re.sub(r"<[^>]+>", " ", raw or "")
+    s = unescape(s)
+    s = re.sub(r"\s+", " ", s).strip()
+    # RSS часто обрезает текст на «[…]» — убираем хвост
+    s = re.sub(r"\s*(\[…\]|\[\.\.\.\])\s*$", "", s)
+    return s
+
+
+def trim(text, limit):
+    if len(text) <= limit:
+        return text
+    cut = text[:limit]
+    sp = cut.rfind(" ")
+    return (cut[:sp] if sp > limit // 2 else cut) + "…"
+
+
+def first_sentences(text, limit):
+    out = ""
+    for part in re.split(r"(?<=[.!?])\s+", text):
+        if not part:
+            continue
+        if len(out) + len(part) + 1 > limit:
+            break
+        out = f"{out} {part}".strip()
+    return out or trim(text, limit)
+
+
+# ================== МЕМ ДНЯ ==================
+
+def reddit_candidates(sub):
+    r = http_get(f"https://www.reddit.com/r/{sub}/hot.json?limit=40")
+    r.raise_for_status()
+    children = (r.json().get("data") or {}).get("children") or []
+    posts = []
+    for c in children:
+        d = c.get("data") or {}
+        if d.get("stickied") or d.get("over_18"):
+            continue
+        url = d.get("url_overridden_by_dest") or d.get("url") or ""
+        if not re.search(r"\.(jpe?g|png|gif)(\?|$)", url, re.I):
+            # картинка может быть в preview — берём оттуда
+            src = ((d.get("preview") or {}).get("images") or [{}])[0]
+            src_url = ((src.get("source") or {}).get("url") or "")
+            if not src_url:
+                continue
+            url = src_url
+        posts.append({
+            "title": (d.get("title") or "Мем дня").strip()[:250],
+            "url": url,
+            "post": f"https://www.reddit.com{d.get('permalink', '')}",
+            "sub": sub,
+        })
+    return posts
+
 
 def fetch_meme():
-    """Топ за сутки с Reddit, случайный из 15 свежих. Fallback на meme-api."""
-    try:
-        r = requests.get(MEME_API_URL, headers=MEME_API_HEADERS, timeout=NEWS_TIMEOUT)
-        r.raise_for_status()
-        posts = r.json().get("data", {}).get("children") or []
-        candidates = []
-        for p in posts:
-            d = p.get("data") or {}
-            url = d.get("url") or ""
-            title = (d.get("title") or "").strip()
-            over18 = bool(d.get("over_18"))
-            if not title or over18:
-                continue
-            # Картинки/гифки, которые Discord умеет показывать в embed
-            if url.endswith((".jpg", ".jpeg", ".png", ".gif")):
-                candidates.append({"title": title, "image": url, "post": _reddit_link(d)})
-            elif d.get("is_gallery"):
-                continue
-            elif d.get("preview", {}).get("images"):
-                img = d["preview"]["images"][0]["source"]["url"].replace("&amp;", "&")
-                candidates.append({"title": title, "image": img, "post": _reddit_link(d)})
-        if candidates:
-            pick = random.choice(candidates[:15])
-            return pick
-    except Exception:
-        log.warning("Reddit недоступен, пробую запасной источник")
-
-    try:
-        r = requests.get(MEME_FALLBACK_URL, timeout=NEWS_TIMEOUT)
-        r.raise_for_status()
-        d = r.json()
-        if d.get("url"):
-            return {"title": d.get("title") or "Мем дня",
-                    "image": d["url"],
-                    "post": d.get("postLink") or ""}
-    except Exception:
-        log.warning("Запасной источник мемов тоже недоступен")
-    return None
-
-
-def _reddit_link(d):
-    return "https://www.reddit.com" + (d.get("permalink") or "")
-
-
-def post_meme(target, state):
-    meme = fetch_meme()
-    if not meme:
-        log.warning("Мем дня: не удалось получить мем")
-        return False
-    embed = {
-        "title": "😂 Мем дня",
-        "description": meme["title"][:256] + (f"\n\n[Пост на Reddit]({meme['post']})" if meme["post"] else ""),
-        "color": 0xFF4500,
-        "image": {"url": meme["image"]},
-        "footer": {"text": f"r/{MEME_SUBREDDIT}"},
-    }
-    send_target(target, [{"embeds": [embed]}])
-    state["meme_last_date"] = datetime.now(timezone.utc).isoformat()
-    log.info("Мем дня: отправлен «%s»", meme["title"][:60])
-    return True
-
-
-# ---------- 2. Слово дня ----------
-
-def fetch_word():
-    """Случайная содержательная статья Википедии (не год, не список)."""
-    for _ in range(10):
+    for sub in MEME_SUBREDDITS:
         try:
-            r = requests.get(WIKI_RANDOM_URL, timeout=NEWS_TIMEOUT)
-            r.raise_for_status()
-            d = r.json()
+            posts = reddit_candidates(sub)
+            if posts:
+                p = random.choice(posts[:20])
+                log.info("Мем: выбран пост из r/%s", sub)
+                return p
         except Exception:
-            return None
-        title = d.get("title") or ""
-        if not title:
+            log.warning("Reddit r/%s недоступен, пробую дальше", sub)
+
+    # Запасной источник (сам ходит на Reddit с чистого IP)
+    for sub in MEME_SUBREDDITS:
+        try:
+            r = http_get(f"https://meme-api.com/gimme/{sub}")
+            d = r.json()
+            if d.get("url"):
+                log.info("Мем: запасной источник, r/%s", d.get("subreddit", sub))
+                return {
+                    "title": (d.get("title") or "Мем дня").strip()[:250],
+                    "url": d["url"],
+                    "post": d.get("postLink") or "",
+                    "sub": d.get("subreddit", sub),
+                }
+        except Exception:
             continue
-        if re.match(r"^\d", title):            # годы и числительные
-            continue
-        if re.search(r"\(.*\d{3,4}\)", title):  # «... (1985)» и подобные
-            continue
-        if title.lower().startswith(("список", "категория", "шаблон")):
-            continue
-        extract = (d.get("extract") or "").strip()
-        if len(extract) < 80:                   # пустышки-заглушки
-            continue
-        return {
-            "title": title,
-            "description": (d.get("description") or "").strip(),
-            "extract": extract[:900],
-            "url": d.get("content_urls", {}).get("desktop", {}).get("page") or "",
-        }
-    return None
+    raise RuntimeError("Ни Reddit, ни запасной источник не отдали мем")
 
 
-def post_word(target, state):
-    word = fetch_word()
-    if not word:
-        log.warning("Слово дня: не удалось получить статью")
-        return False
-    descr = f"**{word['description']}**\n\n" if word["description"] else ""
-    link = f"\n\n🔗 [Читать на Википедии]({word['url']})" if word["url"] else ""
+def run_meme(state):
+    meme = fetch_meme()
     embed = {
-        "title": f"🎲 Слово дня: {word['title']}",
-        "description": descr + word["extract"] + link,
-        "color": 0x3366CC,
+        "title": f"😂 {meme['title']}",
+        "color": 0xE67E22,
+        "image": {"url": meme["url"]},
+        "footer": {"text": f"r/{meme['sub']}"},
+    }
+    if meme["post"]:
+        embed["url"] = meme["post"]
+        embed["description"] = f"🔗 [Оригинал поста]({meme['post']})"
+    send(MEME_TARGET, [embed])
+    log.info("Мем дня отправлен")
+
+
+# ================== СЛОВО ДНЯ ==================
+
+def wiki_random(limit=50):
+    """Случайные статьи Википедии с вводным текстом и ссылкой."""
+    out = []
+    for start in (0, limit // 2):
+        r = http_get("https://ru.wikipedia.org/w/api.php", params={
+            "action": "query",
+            "format": "json",
+            "formatversion": "2",
+            "generator": "random",
+            "grnnamespace": "0",
+            "grnlimit": str(limit // 2),
+            "prop": "extracts|info",
+            "explaintext": "1",
+            "exintro": "1",
+            "inprop": "url",
+        })
+        r.raise_for_status()
+        out.extend((r.json().get("query") or {}).get("pages") or [])
+        if start:
+            time.sleep(0.5)
+    return out
+
+
+def is_bad_title(title):
+    t = title.strip().lower()
+    if re.fullmatch(r"[\d\s.,·—–\-()]+", t):
+        return True
+    return t.startswith(("список", "категория", "год ", "год,", "шаблон", "проект:"))
+
+
+def fetch_word(state):
+    pages = wiki_random()
+    if not pages:
+        raise RuntimeError("Википедия не отдала случайные статьи")
+
+    good, weak = [], []
+    for p in pages:
+        title = (p.get("title") or "").strip()
+        if not title or is_bad_title(title):
+            continue
+        entry = {
+            "title": title,
+            "url": p.get("fullurl") or f"https://ru.wikipedia.org/wiki/{quote(title)}",
+            "extract": (p.get("extract") or "").strip(),
+            "pid": str(p.get("pageid") or title),
+        }
+        (good if len(entry["extract"]) >= 250 else weak).append(entry)
+
+    pool = good or weak
+    if not pool:
+        # совсем без текста — берём первую статью как есть, чтобы слово всё же вышло
+        p = pages[0]
+        pool = [{
+            "title": p.get("title", "Слово дня"),
+            "url": p.get("fullurl") or f"https://ru.wikipedia.org/wiki/{quote(p.get('title', ''))}",
+            "extract": "",
+            "pid": str(p.get("pageid") or p.get("title", "")),
+        }]
+
+    seen = set(state.get("word_seen") or [])
+    fresh = [e for e in pool if e["pid"] not in seen]
+    return random.choice(fresh) if fresh else random.choice(pool)
+
+
+def run_word(state):
+    entry = fetch_word(state)
+    text = first_sentences(entry["extract"], WORD_TEXT_LIMIT)
+    descr = text if text else "Подробности — по ссылке ниже."
+    embed = {
+        "title": f"🎲 Слово дня: {entry['title']}",
+        "url": entry["url"],
+        "description": f"{descr}\n\n📖 [Читать на Википедии]({entry['url']})",
+        "color": 0x9B59B6,
         "footer": {"text": "Википедия"},
     }
-    send_target(target, [{"embeds": [embed]}])
-    state["word_last_date"] = datetime.now(timezone.utc).isoformat()
-    log.info("Слово дня: «%s»", word["title"])
-    return True
+    send(WORD_TARGET, [embed])
+    remember(state, "word_seen", entry["pid"])
+    log.info("Слово дня отправлено: %s", entry["title"])
 
 
-# ---------- 3. Игровые новости ----------
+# ================== ИГРОВЫЕ НОВОСТИ ==================
 
-def fetch_news(state):
-    """Свежие новости из RSS-ленты, которых ещё не отправляли."""
+def fetch_full_text(url):
+    """Выкачивает статью и вытаскивает текст абзацев — чтобы не был анонс с […]."""
     try:
-        r = requests.get(NEWS_RSS, timeout=NEWS_TIMEOUT,
-                         headers={"User-Agent": "discord-daily-bot/1.0"})
+        r = http_get(url)
         r.raise_for_status()
+        html = r.text
     except Exception:
-        log.warning("Игровые новости: RSS-лента недоступна")
-        return []
+        return ""
+    html = re.sub(r"<(script|style|noscript)[^>]*>.*?</\1>", " ", html, flags=re.S | re.I)
+    paras = []
+    for m in re.findall(r"<p[^>]*>(.*?)</p>", html, flags=re.S | re.I):
+        t = clean_text(m)
+        if len(t) >= 40:
+            paras.append(t)
+        if sum(len(x) for x in paras) > 7000:
+            break
+    return "\n\n".join(paras)
 
-    sent = set(state.get("news_sent_guids") or [])
 
-    titles = re.findall(r"<item>(.*?)</item>", r.text, re.S)
+def parse_rss(xml):
+    import xml.etree.ElementTree as ET
+    root = ET.fromstring(xml)
     items = []
-    for block in titles:
-        guid_m = re.search(r"<guid[^>]*>(.*?)</guid>", block, re.S)
-        title_m = re.search(r"<title>(?:<!\[CDATA\[)?(.*?)(?:\]\]>)?</title>", block, re.S)
-        link_m = re.search(r"<link>(?:<!\[CDATA\[)?(.*?)(?:\]\]>)?</link>", block, re.S)
-        desc_m = re.search(r"<description>(?:<!\[CDATA\[)?(.*?)(?:\]\]>)?</description>", block, re.S)
-        date_m = re.search(r"<pubDate>(.*?)</pubDate>", block, re.S)
-        if not (guid_m and title_m):
-            continue
-        guid = guid_m.group(1).strip()
-        title = re.sub(r"<[^>]+>", "", title_m.group(1)).strip()
-        if guid in sent or not title:
-            continue
-        desc = re.sub(r"<[^>]+>", "", desc_m.group(1)) if desc_m else ""
-        desc = desc.strip()[:400]
+    for it in root.iter("item"):
+        link = (it.findtext("link") or "").strip()
         items.append({
-            "guid": guid,
-            "title": title,
-            "link": (link_m.group(1).strip() if link_m else ""),
-            "description": desc,
-            "date": date_m.group(1).strip() if date_m else "",
+            "title": clean_text(it.findtext("title")),
+            "link": link,
+            "guid": (it.findtext("guid") or "").strip() or link,
+            "desc": clean_text(it.findtext("description")),
+            "pub": it.findtext("pubDate") or "",
         })
-    return items[:NEWS_MAX]
+    return items
 
 
-def post_news(target, state):
-    items = fetch_news(state)
-    if not items:
-        log.info("Игровые новости: свежих новостей нет")
-        return False
+def run_news(state):
+    r = http_get(NEWS_RSS)
+    r.raise_for_status()
+    items = parse_rss(r.text)
+    seen = set(state.get("news_seen") or [])
+    fresh = [it for it in items if it["guid"] and it["guid"] not in seen][:NEWS_MAX]
+    log.info("Новостей в ленте: %d, свежих: %d", len(items), len(fresh))
+    if not fresh:
+        log.info("Все новости уже отправлялись")
+        return
 
-    payloads = []
-    for it in items:
-        descr = f"{it['description']}\n\n" if it["description"] else ""
-        link = f"[Читать полностью]({it['link']})" if it["link"] else ""
-        payload = {"embeds": [{
-            "title": f"📰 {it['title']}"[:256],
-            "description": descr + link,
-            "color": 0x2ECC71,
-            "footer": {"text": it["date"] or "Игровые новости"},
-        }]}
-        payloads.append(payload)
+    embeds = []
+    for it in fresh:
+        text = it["desc"]
+        # Анонс обрезан или слишком короткий — тянем полный текст со страницы
+        if len(text) < 500:
+            full = fetch_full_text(it["link"])
+            if len(full) > len(text):
+                text = full
+        text = trim(text, NEWS_TEXT_LIMIT)
 
-    send_target(target, payloads)
+        host = urlparse(it["link"]).netloc or "источник"
+        embed = {
+            "title": it["title"][:250] or "Игровая новость",
+            "url": it["link"],
+            "description": text if text else "Смотрите первоисточник по ссылке.",
+            "color": 0x3498DB,
+            "footer": {"text": host},
+        }
+        if it["pub"]:
+            try:
+                embed["timestamp"] = parsedate_to_datetime(it["pub"]).astimezone(TZ).isoformat()
+            except (ValueError, TypeError):
+                pass
+        embeds.append(embed)
 
-    sent = set(state.get("news_sent_guids") or [])
-    for it in items:
-        sent.add(it["guid"])
-    # Храним не больше 300 GUID — старые выталкиваются
-    state["news_sent_guids"] = sorted(sent)[-300:]
-    state["news_last_date"] = datetime.now(timezone.utc).isoformat()
-    log.info("Игровые новости: отправлено %d шт.", len(items))
-    return True
+    send(NEWS_TARGET, embeds)
+    for it in fresh:
+        remember(state, "news_seen", it["guid"])
+    log.info("Отправлено новостей: %d", len(embeds))
 
 
-# ---------- Основной цикл ----------
+# ================== ЗАПУСК ==================
 
 def job():
     state = load_state()
-    results = []
-
     sections = [
-        ("мем дня", parse_target(MEME_TARGET), post_meme),
-        ("слово дня", parse_target(WORD_TARGET), post_word),
-        ("игровые новости", parse_target(NEWS_TARGET), post_news),
+        ("Мем дня", lambda: run_meme(state)),
+        ("Слово дня", lambda: run_word(state)),
+        ("Игровые новости", lambda: run_news(state)),
     ]
-
-    for name, target, poster in sections:
+    ok = 0
+    for name, fn in sections:
         try:
-            results.append((name, poster(target, state)))
+            fn()
+            ok += 1
         except Exception:
-            log.exception("Секция «%s»: ошибка", name)
-            results.append((name, False))
-
+            log.exception("Секция «%s» упала — остальные работают дальше", name)
     save_state(state)
-    for name, ok in results:
-        log.info("%s: %s", name, "готово" if ok else "не отправлено")
+    log.info("Готово: успешных секций %d из %d", ok, len(sections))
+    if ok == 0:
+        sys.exit(1)
 
 
 if __name__ == "__main__":

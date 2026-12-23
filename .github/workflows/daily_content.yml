@@ -23,7 +23,7 @@ jobs:
       - run: pip install requests
 
       - name: Run bot
-        run: python bot_daily_content.py
+        run: python Bot/bot_daily_content.py
         env:
           MEME_TARGET: "${{ secrets.WEBHOOK_MEME }}"
           WORD_TARGET: "${{ secrets.WEBHOOK_WORD }}"

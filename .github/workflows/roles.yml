@@ -21,7 +21,7 @@ jobs:
           if [ ! -f guild_points.json ]; then
             echo '{"message_points": {}, "last_scan": null}' > guild_points.json
           fi
-      - run: python bot_roles.py
+      - run: python Bot/bot_roles.py
         env:
           DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
       - name: Commit points

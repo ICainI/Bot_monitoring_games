@@ -1,3 +1,5 @@
+
+import html
 import json
 import logging
 import math
@@ -32,6 +34,10 @@ MAX_PER_DAY = 20
 SALE_MULTIPLIER = 2
 SALE_MIN_SPECIALS = int(os.getenv("SALE_MIN_SPECIALS", "300"))
 
+# --- Обход раздела «Скидки» в поиске Steam ---
+SEARCH_PAGES = int(os.getenv("SEARCH_PAGES", "20"))  # сколько страниц сканировать
+SEARCH_PER_PAGE = 50                                  # игр на страницу (максимум Steam)
+
 # --- Фильтры отбора ---
 MIN_DISCOUNT = int(os.getenv("MIN_DISCOUNT", "10"))     # глобальный порог скидки, %
 MIN_PRICE_RUB = int(os.getenv("MIN_PRICE_RUB", "0"))    # минимальная обычная цена, ₽ (0 — без фильтра)
@@ -50,10 +56,14 @@ W_CARDS = 5         # наличие карточек Steam
 TZ = timezone(timedelta(hours=3))  # МСК
 
 API_URL = "https://store.steampowered.com/api/featuredcategories/?l=russian&cc=ru"
+SEARCH_URL = "https://store.steampowered.com/search/results/"
 DETAILS_URL = "https://store.steampowered.com/api/appdetails"
 REVIEWS_URL = "https://store.steampowered.com/appreviews/{appid}"
 PLAYERS_URL = ("https://api.steampowered.com/"
                "ISteamUserStats/GetNumberOfCurrentPlayers/v1/")
+USER_AGENT = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+              "AppleWebKit/537.36 (KHTML, like Gecko) "
+              "Chrome/120.0 Safari/537.36")
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
 log = logging.getLogger("steam_discounts_bot")
@@ -106,6 +116,111 @@ def fetch_specials():
     return (data.get("specials") or {}).get("items") or []
 
 
+_ROW_RE = re.compile(
+    r'<a href="https://store\.steampowered\.com/app/(\d+)[^"]*"[^>]*>(.*?)</a>',
+    re.S)
+_TITLE_RE = re.compile(r'<span class="title">(.*?)</span>', re.S)
+_DISCOUNT_RE = re.compile(r'<span>-(\d+)%</span>')
+_IMG_RE = re.compile(r'<img src="([^"]+)"')
+
+
+def fetch_search_specials(max_pages):
+    """Парсит раздел «Скидки» в поиске Steam: до max_pages страниц по 50 игр."""
+    items = []
+    seen = set()
+
+    for page in range(max_pages):
+        start = page * SEARCH_PER_PAGE
+        try:
+            r = requests.get(
+                SEARCH_URL,
+                params={
+                    "query": "",
+                    "start": start,
+                    "count": SEARCH_PER_PAGE,
+                    "dynamic_data": "",
+                    "sort_by": "_ASC",
+                    "supportedlang": "russian",
+                    "specials": "1",
+                    "cc": "ru",
+                    "l": "russian",
+                    "infinite": "1",
+                },
+                headers={"User-Agent": USER_AGENT},
+                timeout=30)
+            r.raise_for_status()
+            page_html = r.json().get("results_html") or ""
+        except Exception:
+            log.warning("Поиск «Скидки»: страница %d не получена", page + 1)
+            continue
+
+        rows = _ROW_RE.findall(page_html)
+        if not rows:
+            log.info("Поиск «Скидки»: страница %d пуста — результаты кончились", page + 1)
+            break
+
+        new_count = 0
+        for appid, inner in rows:
+            if appid in seen:
+                continue
+            seen.add(appid)
+
+            m_title = _TITLE_RE.search(inner)
+            m_disc = _DISCOUNT_RE.search(inner)
+            m_img = _IMG_RE.search(inner)
+            title = html.unescape(m_title.group(1)).strip() if m_title else ""
+            discount = int(m_disc.group(1)) if m_disc else 0
+            img = m_img.group(1) if m_img else ""
+            if img.startswith("//"):
+                img = "https:" + img
+
+            if not title or discount <= 0:
+                continue
+
+            items.append({
+                "id": appid,
+                "name": title,
+                "discount_percent": discount,
+                "header_image": img,
+                "large_capsule_image": img,
+                "original_price": None,   # дозаполнится из appdetails при обогащении
+                "final_price": None,
+            })
+            new_count += 1
+
+        log.info("Поиск «Скидки»: страница %d — строк %d, новых игр %d",
+                 page + 1, len(rows), new_count)
+        time.sleep(0.5)  # пауза между страницами — бережём Steam
+
+    return items
+
+
+def fetch_all_discounts():
+    """Объединяет витрину (featuredcategories) и раздел «Скидки» из поиска."""
+    merged = {}
+
+    try:
+        specials = fetch_specials()
+        log.info("Витрина Steam (featuredcategories): %d игр", len(specials))
+        for it in specials:
+            if it.get("id"):
+                merged[str(it["id"])] = it
+    except Exception:
+        log.warning("Витрина Steam недоступна — работаем только с поиском")
+
+    try:
+        search_items = fetch_search_specials(SEARCH_PAGES)
+        log.info("Раздел «Скидки» (%d стр.): %d игр", SEARCH_PAGES, len(search_items))
+        for it in search_items:
+            merged.setdefault(str(it["id"]), it)
+    except Exception:
+        log.warning("Раздел «Скидки» недоступен — работаем только с витриной")
+
+    result = list(merged.values())
+    log.info("Всего уникальных игр со скидками: %d", len(result))
+    return result
+
+
 def fetch_details(appid):
     """Описание, жанры, достижения, дата релиза, категории (карточки). Кешируется."""
     if appid in _details_cache:
@@ -149,7 +264,7 @@ def fetch_players(appid):
 
 
 def enrich(items):
-    """Догружает подробности, отзывы и он-лайн для пула кандидатов."""
+    """Догружает подробности, отзывы и он-лайн; дозаполняет цены из appdetails."""
     for it in items:
         appid = it.get("id")
         if not appid:
@@ -158,6 +273,15 @@ def enrich(items):
         it["_details"] = fetch_details(appid)
         it["_reviews"] = fetch_reviews(appid)
         it["_players"] = fetch_players(appid)
+
+        # Игры из поиска приходят без цен — добираем из appdetails
+        if it.get("final_price") is None:
+            po = it["_details"].get("price_overview") or {}
+            if po:
+                it["original_price"] = po.get("initial", it.get("original_price"))
+                it["final_price"] = po.get("final")
+                if po.get("discount_percent"):
+                    it["discount_percent"] = po["discount_percent"]
     return items
 
 
@@ -171,14 +295,14 @@ def _has_cards(details):
 
 
 def compute_score(it):
-    """Итоговая оценка 0–100 по совокупности критериев (веса — наверху файла)."""
+    """Итоговая оценка 0-100 по совокупности критериев (веса - наверху файла)."""
     details = it.get("_details") or {}
     reviews = it.get("_reviews") or {}
 
-    # 1. Скидка: 0–100%
+    # 1. Скидка: 0-100%
     discount = min((it.get("discount_percent") or 0), 100)
 
-    # 2. Отзывы: процент позитивных; при отсутствии — нейтральные 50%
+    # 2. Отзывы: процент позитивных; при отсутствии - нейтральные 50%
     total = reviews.get("total_reviews") or 0
     positive = reviews.get("total_positive") or 0
     reviews_pct = (positive / total * 100) if total else 50.0
@@ -186,14 +310,14 @@ def compute_score(it):
     # 3. Онлайн: логарифмическая шкала, 100 000+ игроков = максимум
     players = it.get("_players")
     if players is None:
-        players_score = 40.0  # нет данных — чуть ниже среднего
+        players_score = 40.0  # нет данных - чуть ниже среднего
     else:
         players_score = min(math.log10(players + 1) / 5.0, 1.0) * 100
 
     # 4. Количество отзывов: уверенность в оценке качества
     rev_count_score = min(math.log10(total + 1) / 4.0, 1.0) * 100  # 10 000+ отзывов = максимум
 
-    # 5. Цена: дороже игра — выше балл (ориентир: 2000 ₽ = максимум)
+    # 5. Цена: дороже игра - выше балл (ориентир: 2000 руб = максимум)
     try:
         price_rub = int(it.get("original_price") or 0) / 100
     except (TypeError, ValueError):
@@ -219,12 +343,11 @@ def compute_score(it):
         + W_ACHIEV * ach_score / 100
         + W_CARDS * cards_score / 100
     )
-    score = min(score, 100.0)  # страховка: оценка никогда не выше 100
     it["_score_components"] = {
         "discount": discount, "reviews_pct": reviews_pct,
         "players": players, "cards": cards_score > 0,
     }
-    return score
+    return min(score, 100.0)
 
 
 # ---------- Форматирование и карточка ----------
@@ -250,7 +373,7 @@ def build_embed(it):
     details = it.get("_details", {})
     reviews = it.get("_reviews", {})
     players = it.get("_players")
-    score = min(it.get("_score", 0.0), 100.0)
+    score = min(it.get("_score", 0.0), 100.0)  # страховка: не больше 100
     comp = it.get("_score_components", {})
 
     # Ссылка на страницу игры в Steam
@@ -314,17 +437,25 @@ def build_embed(it):
             {"name": "🃏 Карточки", "value": cards_text, "inline": True},
             {"name": "🏆 Достижения", "value": achievements, "inline": True},
             {"name": "📅 Релиз", "value": str(release), "inline": True},
-            # Пустышка добивает второй ряд до трёх колонок —
+            # Пустышка добивает второй ряд до трёх колонок -
             # без неё Discord иногда перемешивает сетку
             {"name": "\u200b", "value": "\u200b", "inline": True},
             {"name": "🎮 Жанры", "value": genres, "inline": False},
         ],
         "footer": {"text": "Steam"},
+        # Обложка добавляется ниже, только если URL есть
     }
 
 
 def build_embeds(items):
-    return [build_embed(it) for it in items]
+    embeds = []
+    for it in items:
+        embed = build_embed(it)
+        img = it.get("header_image") or it.get("large_capsule_image")
+        if img:
+            embed["image"] = {"url": img}
+        embeds.append(embed)
+    return embeds
 
 
 def send(url, embeds):
@@ -335,7 +466,7 @@ def send(url, embeds):
 # ---------- Каналы ----------
 
 def get_channel_discount_range(idx):
-    """0 — 100%, 1 — 80–99%, 2 — 50–79%, 3 — до 49%."""
+    """0 - 100%, 1 - 80-99%, 2 - 50-79%, 3 - до 49%."""
     if idx == 0:
         return (100, 100)
     elif idx == 1:
@@ -360,7 +491,7 @@ def process_channel(idx, url, all_items, max_per_run, max_per_day):
 
     sent_today = load_quota(quota_path)
     remaining_today = max_per_day - sent_today
-    log.info("Канал #%d (%d–%d%%): отправлено сегодня %d, осталось %d, новых %d",
+    log.info("Канал #%d (%d-%d%%): отправлено сегодня %d, осталось %d, новых %d",
              idx + 1, min_pct, max_pct, sent_today, remaining_today, len(fresh))
 
     if remaining_today <= 0:
@@ -375,14 +506,14 @@ def process_channel(idx, url, all_items, max_per_run, max_per_day):
         save_seen(seen_path, seen)
         return 0
 
-    # Грубая сортировка по скидке — отбираем пул для обогащения
+    # Грубая сортировка по скидке - отбираем пул для обогащения
     fresh.sort(key=lambda it: it.get("discount_percent", 0), reverse=True)
     pool = fresh[:ENRICH_LIMIT]
     enrich(pool)
     for it in pool:
         it["_score"] = compute_score(it)
 
-    # Фильтр «только игры с карточками» — после обогащения, когда данные известны
+    # Фильтр "только игры с карточками" - после обогащения, когда данные известны
     if REQUIRE_CARDS:
         pool = [it for it in pool if _has_cards(it.get("_details") or {})]
         if not pool:
@@ -391,7 +522,7 @@ def process_channel(idx, url, all_items, max_per_run, max_per_day):
             save_seen(seen_path, seen)
             return 0
 
-    # Итоговая сортировка — по оценке бота (скидка + отзывы + онлайн + цена + ...)
+    # Итоговая сортировка - по оценке бота (скидка + отзывы + онлайн + цена + ...)
     pool.sort(key=lambda it: it.get("_score", 0), reverse=True)
     best = pool[0].get("_score", 0)
     log.info("Канал #%d: обогащено %d кандидатов, лучшая оценка %.1f",
@@ -416,6 +547,8 @@ def _passes_global_filters(it):
     if not it.get("id"):
         return False
     if MIN_PRICE_RUB > 0:
+        # Цена приходит уже после обогащения; до него фильтр пропускает,
+        # а в канале из пула отсеются уже с реальными ценами
         try:
             price_rub = int(it.get("original_price") or 0) / 100
         except (TypeError, ValueError):
@@ -427,24 +560,26 @@ def _passes_global_filters(it):
 
 def job():
     if not WEBHOOKS:
-        log.error("Нет WEBHOOK_URLS — проверь секреты!")
+        log.error("Нет WEBHOOK_URLS - проверь секреты!")
         sys.exit(1)
 
     try:
-        items = fetch_specials()
+        items, specials_count = fetch_all_discounts()
         log.info("Игр со скидками в выдаче Steam: %d", len(items))
 
-        sale = len(items) >= SALE_MIN_SPECIALS
+        # Распродажу определяем только по витрине featuredcategories:
+        # в поиске «Скидки» и в обычный день бывают сотни позиций
+        sale = specials_count >= SALE_MIN_SPECIALS
         if sale:
-            log.info("Похоже, идёт распродажа (%d >= %d) — лимиты x%d",
-                     len(items), SALE_MIN_SPECIALS, SALE_MULTIPLIER)
+            log.info("Похоже, идёт распродажа (витрина: %d >= %d) - лимиты x%d",
+                     specials_count, SALE_MIN_SPECIALS, SALE_MULTIPLIER)
 
         max_per_run = MAX_PER_RUN * (SALE_MULTIPLIER if sale else 1)
         max_per_day = MAX_PER_DAY * (SALE_MULTIPLIER if sale else 1)
 
         filtered = [it for it in items if _passes_global_filters(it)]
-        log.info("После глобальных фильтров (скидка %d%%+, цена %d ₽+): %d",
-                 MIN_DISCOUNT, MIN_PRICE_RUB, len(filtered))
+        log.info("После глобальных фильтров (скидка %d%%+): %d",
+                 MIN_DISCOUNT, len(filtered))
 
         total = 0
         for idx, url in enumerate(WEBHOOKS):

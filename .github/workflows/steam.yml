@@ -37,7 +37,7 @@ jobs:
           git config user.name "github-actions"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          git add steam_state.json
+          git add data/
           git diff --cached --quiet || git commit -m "обновил состояние steam"
 
           # Подтягиваем свежие коммиты из репозитория поверх нашего коммита состояния.

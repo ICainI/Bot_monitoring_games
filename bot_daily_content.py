@@ -4,11 +4,13 @@ import logging
 import os
 import random
 import re
+import sys
 import xml.etree.ElementTree as ET
 
 import requests
 
 STATE_FILE = "daily_content_state.json"
+LIBRARY_FILE = "word_library.json"
 
 # --- Источники ---
 MEME_SUBREDDIT = os.getenv("MEME_SUBREDDIT", "Pikabu")
@@ -16,6 +18,11 @@ NEWS_RSS = os.getenv("NEWS_RSS", "https://rss.stopgame.ru/rss_news.xml")
 NEWS_RSS_FALLBACK = os.getenv("NEWS_RSS_FALLBACK", "https://www.igromania.ru/rss/news-game.rss")
 NEWS_MAX = int(os.getenv("NEWS_MAX", "5"))
 NEWS_FULL_LIMIT = 3800          # максимум текста статьи в карточке (лимит embed 4096)
+
+WORDS_PER_DAY = int(os.getenv("WORDS_PER_DAY", "3"))            # всего слов в карточке
+EXTERNAL_WORDS_PER_RUN = int(os.getenv("EXTERNAL_WORDS_PER_RUN", "2"))  # сколько из живого словаря
+EXTERNAL_MAX_CHECKS = int(os.getenv("EXTERNAL_MAX_CHECKS", "12"))       # сколько кандидатов проверять
+LIB_ICON = "\U0001F4D6"                                          # иконка слов из живого словаря
 
 USER_AGENT = "DailyContentBot/1.0 (GitHub Actions; Discord roles bot)"
 
@@ -163,131 +170,240 @@ def run_meme(state):
     return True
 
 
-# ---------- 2. Слова дня (встроенная база: три слова на выбор) ----------
+# ---------- 2. Слова дня (библиотека на GitHub + живой Викисловарь) ----------
 
-WORDS_PER_DAY = 3  # сколько слов выдаётся за прогон
+WIKT_API = "https://ru.wiktionary.org/w/api.php"
 
-CATEGORY_ICONS = {
-    "Древняя Русь": "🏛",
-    "Культуры мира": "🏮",
-    "Молодёжный сленг": "🔥",
-}
 
-# (слово, значение). Базу легко расширять — просто добавляй кортежи в списки.
-WORD_BANK = {
-    "Древняя Русь": [
-        ("Свиток", "лист пергамента или бумаги, свёрнутый в трубку: так хранили книги и документы до появления переплёта"),
-        ("Вече", "народное собрание в древнерусских городах: решали вопросы войны, мира и выборы князя"),
-        ("Волхв", "мудрец и прорицатель у древних славян — гадал, лечил и толковал знамения"),
-        ("Оберег", "предмет или узор, который по поверьям защищал хозяина от зла и болезней"),
-        ("Капище", "языческий храм: площадка со статуями богов, где проводили обряды"),
-        ("Ратай", "пахарь — крестьянин, работающий за сохой"),
-        ("Колчан", "футляр для стрел, который носили у пояса или за спиной"),
-        ("Длань", "ладонь, рука (устаревшее) — часто встречается в летописях и фольклоре"),
-        ("Выя", "шея (устаревшее): «не гнуть выи» — не покоряться"),
-        ("Перст", "палец — отсюда «перстень» и выражение «указующий перст»"),
-        ("Чело", "лоб: отсюда «очелье» и «челом бить» — упрямо просить о чём-то"),
-        ("Верея", "столб, на который навешиваются створки ворот"),
-        ("Гридница", "парадный зал в княжеском дворце, где дружина пировала и принимала гостей"),
-        ("Гридень", "младший дружинник князя — его воин и слуга"),
-        ("Посадник", "выборный глава города в Древней Руси, например в Новгороде"),
-        ("Оброк", "годовой платёж крестьянина феодалу деньгами или продуктами"),
-        ("Тягло", "подати и повинности, возложенные на крестьянский двор"),
-        ("Вира", "штраф за преступление в пользу князя по законам «Русской Правды»"),
-        ("Смерд", "крестьянин в Древней Руси: зависимый от князя, но свободный"),
-        ("Закуп", "полусвободный крестьянин, отрабатывавший взятую в долг ссуду («купу»)"),
-        ("Городище", "остатки древнего укреплённого поселения, сохранившиеся до наших дней"),
-        ("Изба", "бревенчатый крестьянский дом с печью-каменкой"),
-        ("Целовальник", "должностной человек, присягавший на верность: «целовал крест»"),
-        ("Окоем", "горизонт, всё, что видно вокруг (книжно-архаичное)"),
-        ("Заступ", "лопата или покровитель, защитник (архаичное, библейский оттенок)"),
-    ],
-    "Культуры мира": [
-        ("Дао", "«путь» — всеобщий закон вещей в китайской философии: до конца словами не описать"),
-        ("Ци", "жизненная энергия, пронизывающая всё сущее в китайском учении"),
-        ("Инь и Ян", "две противоположные силы мироздания: тёмное и светлое, мягкое и твёрдое"),
-        ("Фэншуй", "китайское учение о том, как располагать дом и вещи, чтобы «ветер и вода» приносили удачу"),
-        ("Дзен", "направление буддизма из Китая и Японии: истину постигают не словами, а созерцанием"),
-        ("Кицунэ", "лиса-оборотень из японских сказаний: хитрая, но не всегда злая"),
-        ("Хикикомори", "человек, добровольно изолировавшийся от общества и почти не выходящий из дома (Япония)"),
-        ("Мандала", "сакральная схема-символ вселенной в буддизме и индуизме (Индия)"),
-        ("Мокша", "освобождение души от бесконечного круговорота перерождений (Индия)"),
-        ("Дхарма", "вечный закон и личный долг человека в индийской философии"),
-        ("Бунгало", "одноэтажный дом с террасой; слово пришло из хинди (Индия)"),
-        ("Суфий", "последователь мистического течения ислама, ищущий близости к богу (Персия, Аравия)"),
-        ("Караван", "обоз людей и вьючных животных, идущий через пустыню (из персидского)"),
-        ("Хаммам", "восточная баня с паром и мраморными лежаками (арабский Восток)"),
-        ("Медресе", "духовная школа при мечети: учили грамоте, праву и богословию (арабский Восток)"),
-        ("Курултай", "съезд монгольской знати, на котором провозглашали ханов"),
-        ("Тамга", "родовой знак-печать у тюркских и монгольских народов; отсюда «таможня»"),
-        ("Батыр", "богатырь, герой-воин у тюркских народов"),
-        ("Джигит", "искусный и смелый наездник (из тюркских языков)"),
-        ("Юрта", "разборное войлочное жилище кочевников Средней Азии"),
-        ("Чум", "конический шалаш из жердей и оленьих шкур у народов Севера"),
-        ("Тотем", "животное или растение, которое род считает своим предком и символом (Северная Америка)"),
-        ("Вигвам", "куполообразное жилище индейцев из гнущихся стволов и коры (Северная Америка)"),
-        ("Сакля", "каменное жилище горцев Кавказа и Крыма"),
-        ("Сансара", "круговорот рождений и смертей, через который проходит душа (Индия)"),
-    ],
-    "Молодёжный сленг": [
-        ("Кринж", "что-то настолько неловкое, что стыдно за другого"),
-        ("Рофл", "что-то смешное; «рофлить» — ржать, смеяться"),
-        ("База", "короткое одобрение: «сказал как есть, согласен»"),
-        ("Вайб", "атмосфера, настроение места или человека"),
-        ("Флексить", "нарочито хвастаться, щеголять перед другими"),
-        ("Чилить", "расслабляться, отдыхать без дел"),
-        ("Краш", "человек, который нравится; взаимность не обязательна"),
-        ("Хайп", "шумиха вокруг чего-то; «хайпить» — раскручивать"),
-        ("Байт", "контент, созданный чтобы спровоцировать реакцию и внимание"),
-        ("Душнила", "зануда, который придирается к мелочам"),
-        ("Сигма", "независимый одиночка, который держится сам по себе (интернет-мем)"),
-        ("Тильт", "состояние, когда из-за злости и раздражения играешь всё хуже"),
-        ("Имба", "что-то неоправданно сильное, несбалансированное (из игр)"),
-        ("Кд", "перезарядка умения в игре (cooldown): «на кд» — временно недоступно"),
-        ("Дпс", "урон в секунду; так называют и роль урона в команде"),
-        ("Тиммейт", "напарник по команде в сетевой игре"),
-        ("Нуб", "новичок или неумелый игрок"),
-        ("Афк", "«отошёл от клавиатуры»: сейчас отсутствую"),
-        ("Го", "«поехали, давай»: зов начинать"),
-        ("Изи", "легко, без усилий"),
-        ("Гг", "«хорошая игра», вежливое завершение матча"),
-        ("Скам", "мошенничество, обман (особенно с деньгами и криптой)"),
-        ("Рил", "«реально», правда"),
-        ("Слэй", "«сделано блестяще»: поддержка чужого успеха"),
-        ("Пруф", "доказательство, подтверждение слов скрином или ссылкой"),
-    ],
-}
+def _is_word_title(t):
+    if len(t) < 3:
+        return False
+    if t.isupper():
+        return False  # аббревиатуры типа СССР
+    if re.search(r"(список|значения|категория|википроект)", t.lower()):
+        return False
+    # только кириллица, дефисы и пробелы — настоящие русские слова
+    return bool(re.fullmatch(r"[А-ЯЁа-яё][А-ЯЁа-яё\- ]{2,}", t))
+
+
+def _clean_wiki_markup(t):
+    t = re.sub(r"<!--.*?-->", "", t, flags=re.S)
+    while "{{" in t and "}}" in t:
+        new = re.sub(r"\{\{[^{}]*\}\}", "", t)
+        if new == t:
+            break
+        t = new
+    t = re.sub(r"\[\[(?:[^\[\]|]*\|)?([^\[\]|]*)\]\]", r"\1", t)
+    t = re.sub(r"'{1,3}", "", t)   # жирный/курсив вики-разметки
+    t = html.unescape(t)
+    return re.sub(r"\s+", " ", t).strip()
+
+
+def _definitions_from_wikitext(wikitext, max_defs=3):
+    """Определения из русской части статьи: строки списка '#' до конца секции."""
+    m = re.search(r"^==\s*Русский\s*==\s*$", wikitext, re.M)
+    if not m:
+        return []
+    rest = wikitext[m.end():]
+    nxt = re.search(r"^==\s*[^=]", rest, re.M)
+    ru_seg = rest[:nxt.start()] if nxt else rest
+
+    defs = []
+    for line in ru_seg.split("\n"):
+        line = line.strip()
+        if not line.startswith("#") or line.startswith("#:"):
+            continue
+        d = _clean_wiki_markup(line.lstrip("#").strip())
+        if len(d) >= 10 and d not in defs:
+            defs.append(d)
+        if len(defs) >= max_defs:
+            break
+    return defs
+
+
+def _fetch_wikt(params):
+    r = requests.get(WIKT_API, params=params,
+                     headers={"User-Agent": USER_AGENT}, timeout=30)
+    r.raise_for_status()
+    return r.json()
+
+
+def fetch_random_words(rounds=3):
+    """Случайные статьи Викисловаря сразу с вики-текстом (лимит random — 20 за запрос)."""
+    pages = {}
+    for _ in range(rounds):
+        try:
+            data = _fetch_wikt({
+                "action": "query", "generator": "random",
+                "grnnamespace": "0", "grnlimit": "20",
+                "prop": "revisions", "rvprop": "content", "rvslots": "main",
+                "format": "json"})
+            for p in ((data.get("query") or {}).get("pages") or {}).values():
+                if p.get("title"):
+                    rev = (p.get("revisions") or [{}])[0]
+                    slots = (rev.get("slots") or {}).get("main") or {}
+                    pages[p["title"]] = slots.get("*") or ""
+        except Exception as e:
+            log.warning("Слово дня: random-запрос не удался (%s)", e)
+    return pages
+
+
+def fetch_category_word():
+    """Запасной путь по словарю: случайное слово из категории «Русские существительные»."""
+    letter = random.choice("абвгдежзийклмнопрстуфхцчшщыэюя")
+    data = _fetch_wikt({
+        "action": "query", "list": "categorymembers",
+        "cmtitle": "Категория:Русские существительные",
+        "cmstartsortkeyprefix": letter, "cmlimit": "100",
+        "cmprop": "title", "format": "json"})
+    members = [m["title"] for m in
+               ((data.get("query") or {}).get("categorymembers") or [])
+               if m.get("title")]
+    if not members:
+        return {}
+    title = random.choice(members)
+    try:
+        data = _fetch_wikt({
+            "action": "parse", "page": title,
+            "prop": "wikitext", "format": "json"})
+        wikitext = ((data.get("parse") or {}).get("wikitext") or {}).get("*") or ""
+        return {title: wikitext} if wikitext else {}
+    except Exception as e:
+        log.warning("Слово дня: страница «%s» не скачалась (%s)", title, e)
+        return {}
+
+
+def fetch_external_words(need):
+    """Живые слова из Викисловаря: [(слово, определение)]. Может вернуть меньше, чем need."""
+    out = []
+    seen = set()
+
+    # Путь 1: случайные статьи сразу с текстом
+    pages = fetch_random_words()
+    candidates = [t for t in pages
+                  if _is_word_title(t) and t not in seen]
+    random.shuffle(candidates)
+    for title in candidates[:EXTERNAL_MAX_CHECKS]:
+        defs = _definitions_from_wikitext(pages[title])
+        if defs:
+            out.append((title.split("(")[0].strip() or title, defs[0]))
+            seen.add(title)
+        if len(out) >= need:
+            return out
+
+    # Путь 2: категория «Русские существительные»
+    if len(out) < need:
+        for _ in range(3):
+            cat_pages = fetch_category_word()
+            for title, wikitext in cat_pages.items():
+                if title in seen or not _is_word_title(title):
+                    continue
+                defs = _definitions_from_wikitext(wikitext)
+                if defs:
+                    out.append((title.split("(")[0].strip() or title, defs[0]))
+                    seen.add(title)
+                if len(out) >= need:
+                    return out
+    return out
+
+
+# --- Библиотека слов в репозитории ---
+
+def load_library():
+    """Библиотека из word_library.json: плоский список записей с категорией и иконкой."""
+    try:
+        with open(LIBRARY_FILE, encoding="utf-8") as f:
+            data = json.load(f)
+    except (FileNotFoundError, ValueError):
+        log.warning("Библиотека %s не найдена или битая — работаю без неё", LIBRARY_FILE)
+        return []
+    entries = []
+    for cat in data.get("categories", []):
+        name = cat.get("name") or "Прочее"
+        icon = cat.get("icon") or "•"
+        for w in cat.get("words", []):
+            if not w.get("word") or not w.get("meaning"):
+                continue
+            entries.append({
+                "word": w["word"],
+                "meaning": w["meaning"],
+                "category": name,
+                "icon": icon,
+                "sent": bool(w.get("sent")),
+            })
+    return entries
+
+
+def pick_library_words(state, k):
+    """k непомеченных слов из библиотеки. Если все отправлены — второй круг."""
+    lib = load_library()
+    if not lib:
+        return []
+    sent = {e["word"] for e in lib if e["sent"]}
+    fresh = [e for e in lib if e["word"] not in sent]
+    if not fresh:
+        log.info("Библиотека исчерпана (%d слов) — сбрасываю пометки, второй круг", len(lib))
+        fresh = list(lib)
+    random.shuffle(fresh)
+    return fresh[:k]
+
+
+def mark_library_sent(words):
+    """Помечает слова флагом sent: true прямо в word_library.json (коммитится workflow)."""
+    try:
+        with open(LIBRARY_FILE, encoding="utf-8") as f:
+            data = json.load(f)
+    except (FileNotFoundError, ValueError):
+        return
+    targets = set(words)
+    for cat in data.get("categories", []):
+        for w in cat.get("words", []):
+            if w.get("word") in targets:
+                w["sent"] = True
+    with open(LIBRARY_FILE, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
 
 
 def _wiktionary_link(word):
     return "https://ru.wiktionary.org/wiki/" + requests.utils.quote(word)
 
 
-def pick_words(state):
-    """WORDS_PER_DAY слов из разных категорий, без повторов, пока база не исчерпается."""
-    used = set(state.get("word_used") or [])
-    picks = []
-    for cat in random.sample(list(WORD_BANK), k=len(WORD_BANK)):
-        pool = [entry for entry in WORD_BANK[cat] if entry[0] not in used]
-        if not pool:
-            # категория исчерпана — забываем её слова и продолжаем
-            used -= {w for w, _ in WORD_BANK[cat]}
-            pool = list(WORD_BANK[cat])
-        pick = random.choice(pool)
-        used.add(pick[0])
-        picks.append((cat, pick))
-    return picks
-
-
 def run_word(state):
-    picks = pick_words(state)
+    picks = []   # (иконка, слово, значение, ссылка, категория)
 
+    # 1) Живой словарь: может дать 0..EXTERNAL_WORDS_PER_RUN слов
+    ext = []
+    try:
+        ext = fetch_external_words(EXTERNAL_WORDS_PER_RUN)
+    except Exception as e:
+        log.warning("Слово дня: Викисловарь недоступен (%s) — беру из библиотеки", e)
+    for word, meaning in ext:
+        picks.append((LIB_ICON, word, meaning, _wiktionary_link(word), "Викисловарь"))
+        remember(state, "word_seen", [word])
+
+    # 2) Библиотека добирает остаток (и полностью заменяет словарь при его падении)
+    need = WORDS_PER_DAY - len(picks)
+    if need > 0:
+        lib_picks = pick_library_words(state, need)
+        for e in lib_picks:
+            picks.append((e["icon"], e["word"], e["meaning"],
+                          _wiktionary_link(e["word"]), e["category"]))
+        if lib_picks:
+            mark_library_sent([e["word"] for e in lib_picks])
+            remember(state, "word_used", [e["word"] for e in lib_picks])
+            log.info("Слова из библиотеки: %s (помечены sent)",
+                     ", ".join(e["word"] for e in lib_picks))
+
+    if not picks:
+        log.warning("Слова дня: не нашлось ни внешних слов, ни библиотечных")
+        return False
+
+    random.shuffle(picks)
     lines = []
-    for cat, (word, meaning) in picks:
-        icon = CATEGORY_ICONS.get(cat, "•")
+    for icon, word, meaning, link, cat in picks:
         lines.append(f"{icon} **{word}** — {cat}\n"
                      f"{meaning}\n"
-                     f"🔗 [Найти в Викисловаре]({_wiktionary_link(word)})")
+                     f"🔗 [Найти в Викисловаре]({link})")
 
     descr = "Выбери своё слово дня — какое откликнулось:\n\n" + "\n\n".join(lines)
 
@@ -295,13 +411,13 @@ def run_word(state):
         "title": "🎲 Слова дня: выбери своё",
         "description": descr[:4000],
         "color": 0x57C7A3,
-        "footer": {"text": "Слова дня • три варианта, каждый выбирает своё"},
+        "footer": {"text": f"Слова дня • {len(picks)} варианта, каждый выбирает своё"},
     }
     send_embed(os.getenv("WORD_TARGET", ""), embed, "канал слова дня")
 
-    remember(state, "word_used", [word for _, (word, _) in picks])
     save_state(state)
-    log.info("Слова дня отправлены: %s", ", ".join(w for _, (w, _) in picks))
+    log.info("Слова дня отправлены: %s",
+             ", ".join(f"{icon}{word}" for icon, word, *_ in picks))
     return True
 
 

@@ -1,4 +1,3 @@
-
 on:
   schedule:
     - cron: "0 6 * * *"   # 9:00 по МСК каждый день
@@ -34,7 +33,7 @@ jobs:
         run: |
           git config user.name "github-actions"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add daily_content_state.json word_library.json
+          git add data/
           git diff --cached --quiet || git commit -m "обновил состояние и библиотеку слов"
           git fetch origin main
           if ! git rebase origin/main -X theirs; then
@@ -42,4 +41,3 @@ jobs:
             exit 1
           fi
           git push origin main
-

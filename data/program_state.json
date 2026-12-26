@@ -1,5 +1,7 @@
 {
- "sent": {},
+ "sent": {
+  "4341170": "2026-12-26T19:56:53+00:00"
+ },
  "candidates": {
   "431960": {
    "score": 70,
@@ -272,7 +274,15 @@
    "ts": "2026-12-26T19:55:24+00:00"
   }
  },
- "last_pick": null,
- "last_send": null,
+ "last_pick": {
+  "appid": 4341170,
+  "name": "upeum",
+  "score": 85,
+  "ts": "2026-12-26T19:56:53+00:00"
+ },
+ "last_send": {
+  "appid": 4341170,
+  "status": "sent"
+ },
  "last_monitor": "2026-12-26T19:55:24+00:00"
 }

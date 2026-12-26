@@ -68,6 +68,7 @@ HLTV_URL = os.getenv("HLTV_URL",
 
 # --- Лимиты поста ---
 MAX_MATCHES_PER_RUN = int(os.getenv("MAX_MATCHES_PER_RUN", "0"))  # 0 — без ограничения
+SEND_PAUSE = float(os.getenv("SEND_PAUSE", "1.0"))        # пауза между сообщениями, с
 
 # --- Картинка ---
 LOGO_SIZE = 256          # высота картинки с эмблемами
@@ -558,29 +559,23 @@ def build_cards(matches, stats):
 
 
 def send(cards):
-    # Discord принимает максимум 10 embeds и 10 файлов в одном сообщении
-    for i in range(0, len(cards), 10):
-        chunk = cards[i:i + 10]
-        payload = {"embeds": [c["embed"] for c in chunk]}
-        files = []
-        attachments = []
-        for n, c in enumerate(chunk):
-            if c["png"]:
-                fn = f"vs_{i + n}.png"
-                payload["embeds"][n]["image"] = {"url": f"attachment://{fn}"}
-                attachments.append({"id": n, "filename": fn})
-                files.append((f"files[{n}]", (fn, c["png"], "image/png")))
-        if attachments:
-            payload["attachments"] = attachments
+    # каждый матч — отдельным сообщением (1 embed + картинка), с паузой на лимиты Discord
+    for n, c in enumerate(cards):
+        payload = {"embeds": [c["embed"]]}
+        if c["png"]:
+            fn = f"vs_{n}.png"
+            payload["embeds"][0]["image"] = {"url": f"attachment://{fn}"}
+            payload["attachments"] = [{"id": 0, "filename": fn}]
             r = requests.post(
                 WEBHOOK_URL,
                 data={"payload_json": json.dumps(payload)},
-                files=files,
+                files=[("files[0]", (fn, c["png"], "image/png"))],
                 timeout=30,
             )
         else:
             r = requests.post(WEBHOOK_URL, json=payload, timeout=30)
         r.raise_for_status()
+        time.sleep(SEND_PAUSE)
 
 
 def enrich(matches):

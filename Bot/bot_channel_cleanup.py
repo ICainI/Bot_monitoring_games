@@ -41,9 +41,15 @@ DEFAULT_CHANNELS = [
 
 KEEP_PER_CHANNEL = int(os.environ.get("KEEP_PER_CHANNEL", "50"))   # сколько сообщений оставлять
 MAX_DELETE_PER_RUN = int(os.environ.get("MAX_DELETE_PER_RUN", "200"))  # максимум удалений за прогон на канал
-MAX_SCAN = int(os.environ.get("MAX_SCAN", "2000"))                 # сколько сообщений сканировать на канал
-DELETE_PAUSE = float(os.environ.get("DELETE_PAUSE", "0.6"))        # пауза между одиночными удалениями, с
+MAX_SCAN = int(os.environ.get("MAX_SCAN", "2000"))                 # потолок сканирования на канал
+DELETE_PAUSE = float(os.environ.get("DELETE_PAUSE", "0.5"))        # пауза между одиночными удалениями, с
+MAX_RUN_SECONDS = int(os.environ.get("MAX_RUN_SECONDS", "600"))    # бюджет всего прогона, с (0 — без лимита)
 BULK_WINDOW_DAYS = 14  # Discord: bulk-delete только для сообщений младше 14 дней
+
+# Сканировать достаточно, чтобы найти первые KEEP_PER_CHANNEL (не трогаем) и
+# до MAX_DELETE_PER_RUN лишних. Глубже копать не нужно — остаток подберёт
+# следующий прогон (он каждые 3 часа). Экономит десятки запросов на канал.
+SCAN_LIMIT = min(MAX_SCAN, KEEP_PER_CHANNEL + MAX_DELETE_PER_RUN + 50)
 
 API = "https://discord.com/api/v10"
 
@@ -93,10 +99,10 @@ def api(method, path, params=None, json_body=None, retries=4):
 
 
 def fetch_all_messages(channel_id):
-    """Все сообщения канала (новые → старые), с ограничением MAX_SCAN."""
+    """Сообщения канала (новые → старые), не глубже SCAN_LIMIT."""
     out = []
     before = None
-    while len(out) < MAX_SCAN:
+    while len(out) < SCAN_LIMIT:
         params = {"limit": 100}
         if before:
             params["before"] = before
@@ -111,7 +117,7 @@ def fetch_all_messages(channel_id):
         if len(batch) < 100:
             break
         time.sleep(0.4)
-    return out[:MAX_SCAN]
+    return out[:SCAN_LIMIT]
 
 
 def msg_age_days(msg):
@@ -124,7 +130,7 @@ def msg_age_days(msg):
 
 # ----------------------- очистка -----------------------
 
-def cleanup_channel(channel_id):
+def cleanup_channel(channel_id, deadline=None):
     messages = fetch_all_messages(channel_id)
     total = len(messages)
     if total <= KEEP_PER_CHANNEL:
@@ -155,6 +161,9 @@ def cleanup_channel(channel_id):
 
     # bulk-delete пачками до 100 (сообщения младше 14 дней)
     for i in range(0, len(bulk_ids), 100):
+        if deadline and time.monotonic() > deadline:
+            log.info("Канал %s: время прогона вышло — остаток в следующем прогоне", channel_id)
+            return deleted
         chunk = bulk_ids[i:i + 100]
         r = api("POST", f"/channels/{channel_id}/messages/bulk-delete",
                 json_body={"messages": chunk})
@@ -164,12 +173,16 @@ def cleanup_channel(channel_id):
         time.sleep(0.6)
 
     # одиночные удаления (старше 14 дней) — с паузой
-    for mid in single_ids:
+    for n, mid in enumerate(single_ids):
+        if deadline and time.monotonic() > deadline:
+            log.info("Канал %s: время прогона вышло — удалено %d, остальное в следующем прогоне",
+                     channel_id, deleted)
+            return deleted
         r = api("DELETE", f"/channels/{channel_id}/messages/{mid}")
         if r is not None:
             deleted += 1
-        if (deleted % 20) == 0:
-            time.sleep(1.0)
+        if ((n + 1) % 40) == 0:
+            time.sleep(0.5)
         time.sleep(DELETE_PAUSE)
 
     log.info("Канал %s: удалено %d из %d лишних (осталось вниз до %d при следующих прогонах)",
@@ -186,10 +199,15 @@ def main():
         sys.exit(1)
 
     log.info("Цель: не более %d сообщений в каждом канале из %d", KEEP_PER_CHANNEL, len(CHANNELS))
+    deadline = (time.monotonic() + MAX_RUN_SECONDS) if MAX_RUN_SECONDS > 0 else None
     grand = 0
     for ch in CHANNELS:
+        if deadline and time.monotonic() > deadline:
+            log.info("Бюджет времени (MAX_RUN_SECONDS=%d с) исчерпан — остальные каналы в следующем прогоне",
+                     MAX_RUN_SECONDS)
+            break
         try:
-            grand += cleanup_channel(ch)
+            grand += cleanup_channel(ch, deadline)
         except Exception:
             log.exception("Ошибка на канале %s — идём дальше", ch)
     log.info("Итого удалено за прогон: %d", grand)

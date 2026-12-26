@@ -5,6 +5,7 @@ import os
 import re
 import sys
 import time
+import html as h
 from datetime import datetime, timezone, timedelta
 
 import requests
@@ -64,6 +65,10 @@ log = logging.getLogger("steam_discounts_bot")
 
 _details_cache = {}
 
+# Отзывы из строк поиска: {appid: (описание, %, кол-во)} — запасной источник,
+# потому что appreviews на серверных IP часто отдаёт заглушку «Welcome to Steam».
+_review_fallback = {}
+
 
 # ---------- Состояние (один файл на все каналы) ----------
 
@@ -103,6 +108,26 @@ def ch_save_quota(ch, sent):
     ch["quota_sent"] = sent
 
 
+# ---------- Разбор отзывов из строк поиска ----------
+
+def parse_review_tooltip(text):
+    """'Крайне положительные<br>97% из 94,530 обзоров...' → (описание, %, кол-во)."""
+    if not text:
+        return None
+    raw = h.unescape(text)
+    m = re.search(r"(\d+)\s*%", raw)
+    if not m:
+        return None
+    pct = int(m.group(1))
+    cnt = 0
+    m2 = re.search(r"из\s*([\d\s,.]+)\s*обзор", raw)
+    if m2:
+        digits = re.sub(r"[^\d]", "", m2.group(1))
+        cnt = int(digits) if digits else 0
+    desc = re.split(r"<", raw)[0].strip()
+    return desc, pct, cnt
+
+
 # ---------- Запросы к Steam ----------
 
 def fetch_specials():
@@ -113,42 +138,86 @@ def fetch_specials():
     return (data.get("specials") or {}).get("items") or []
 
 
+def _price_to_cents(text):
+    """'849,50 руб' → 84950; '1350 руб' → 135000; 'Бесплатно' → 0."""
+    if not text:
+        return None
+    t = text.strip()
+    if "бесплатно" in t.lower():
+        return 0
+    digits = re.sub(r"[^\d,]", "", t)
+    if not digits:
+        return None
+    if "," in digits:
+        whole, frac = digits.rsplit(",", 1)
+        whole = re.sub(r"\D", "", whole) or "0"
+        frac = (re.sub(r"\D", "", frac) + "00")[:2]
+        return int(whole) * 100 + int(frac)
+    return int(digits) * 100
+
+
 def fetch_search_specials():
-    """Раздел «Скидки» в поиске Steam: до SEARCH_PAGES страниц по 50 игр."""
+    """Раздел «Скидки» в поиске Steam: до SEARCH_PAGES страниц по 50 игр.
+
+    Ответ json=1 содержит результаты в results_html — парсим строки поиска:
+    оттуда же берём рейтинг обзоров (запасной источник против блокировки appreviews).
+    """
     items = []
     for page in range(SEARCH_PAGES):
         start = page * 50
         try:
             r = requests.get(
                 SEARCH_URL,
-                params={"term": "", "specials": "1", "category1": "998",
+                params={"query": "", "specials": "1", "category1": "998",
                         "l": "russian", "cc": "ru", "start": str(start),
-                        "count": "50", "json": "1"},
+                        "count": "50", "json": "1", "infinite": "1"},
                 timeout=30)
             r.raise_for_status()
-            data = r.json()
+            body = r.json().get("results_html") or ""
         except Exception:
             log.warning("Раздел «Скидки»: страница %d недоступна", page + 1)
             continue
 
-        rows = data.get("items") or []
-        log.info("Раздел «Скидки»: страница %d — %d игр", page + 1, len(rows))
+        rows = 0
+        existing_ids = {it.get("id") for it in items}
+        for block in re.split(r"<a href=", body)[1:]:
+            m_id = re.search(r'data-ds-appid="(\d+)"', block)
+            if not m_id:
+                continue
+            rows += 1
+            appid = int(m_id.group(1))
 
-        for row in rows:
-            price = row.get("price") or {}
+            m_score = re.search(r'data-tooltip-html="([^"]*)"', block)
+            review = parse_review_tooltip(m_score.group(1)) if m_score else None
+            if review:
+                _review_fallback[appid] = review
+
+            if appid in existing_ids:
+                continue
+            existing_ids.add(appid)
+
+            m_title = re.search(r"<span class=\"title\">(.*?)</span>", block)
+            m_img = re.search(r'<img src="([^"]+)"', block)
+            m_pct = re.search(r'data-discount="(\d+)"', block)
+            m_final = re.search(r"<div class=\"discount_final_price\">([^<]*)</div>", block)
+            m_orig = re.search(r"<div class=\"discount_original_price\">([^<]*)</div>", block)
+
             item = {
-                "id": row.get("id"),
-                "name": row.get("name") or "",
-                "header_image": row.get("capsule_image") or "",
-                "large_capsule_image": row.get("capsule_image") or "",
+                "id": appid,
+                "name": h.unescape(m_title.group(1)).strip() if m_title else "",
+                "header_image": h.unescape(m_img.group(1)) if m_img else "",
+                "large_capsule_image": h.unescape(m_img.group(1)) if m_img else "",
             }
-            if price.get("discount_percent"):
-                item["discount_percent"] = int(price["discount_percent"])
-                item["original_price"] = price.get("initial")
-                item["final_price"] = price.get("final")
+            if m_pct:
+                item["discount_percent"] = int(m_pct.group(1))
+                if m_final:
+                    item["final_price"] = _price_to_cents(m_final.group(1))
+                if m_orig:
+                    item["original_price"] = _price_to_cents(m_orig.group(1))
             items.append(item)
 
-        if len(rows) < 50:
+        log.info("Раздел «Скидки»: страница %d — %d игр", page + 1, rows)
+        if rows < 50:
             break
         time.sleep(0.5)
     return items
@@ -201,16 +270,25 @@ def fetch_details(appid):
 
 
 def fetch_reviews(appid):
-    """Сводка отзывов: описание («Очень положительные»), число отзывов и позитивных."""
+    """Сводка отзывов. Если appreviews отдал заглушку — берём из строк поиска."""
     try:
         r = requests.get(REVIEWS_URL.format(appid=appid),
                          params={"json": "1", "num_per_page": "0",
                                  "l": "russian", "purchase_type": "all"},
                          timeout=30)
         r.raise_for_status()
-        return r.json().get("query_summary") or {}
+        summary = r.json().get("query_summary") or {}
+        if summary.get("total_reviews"):
+            return summary
     except Exception:
-        return {}
+        pass
+    fb = _review_fallback.get(appid)
+    if fb:
+        desc, pct, count = fb
+        return {"review_score_desc": desc,
+                "total_positive": round(pct / 100.0 * count),
+                "total_reviews": count}
+    return {}
 
 
 def fetch_players(appid):
@@ -253,6 +331,41 @@ def enrich(items):
         if not it.get("final_price"):
             it["_no_price"] = True
     return items
+
+
+# ---------- Системные требования ----------
+
+def _strip_html(s):
+    if not s:
+        return ""
+    s = re.sub(r"<br\s*/?>", "\n", s)
+    s = re.sub(r"</li>", "\n", s)
+    s = re.sub(r"<[^>]+>", "", s)
+    s = h.unescape(s)
+    s = re.sub(r"[ \t]+", " ", s)
+    s = re.sub(r"\n\s*\n+", "\n", s)
+    return s.strip()
+
+
+def parse_requirements(min_html):
+    """HTML минимальных требований → {'os','cpu','ram','gpu','disk'}."""
+    if not min_html:
+        return {}
+    req = {}
+    for line in (l.strip() for l in _strip_html(min_html).split("\n")):
+        if not line:
+            continue
+        if line.startswith("ОС:") and "os" not in req:
+            req["os"] = line.split(":", 1)[1].strip()
+        elif line.startswith("Процессор") and "cpu" not in req:
+            req["cpu"] = line.split(":", 1)[1].strip()
+        elif line.startswith("Оперативная память") and "ram" not in req:
+            req["ram"] = line.split(":", 1)[1].strip()
+        elif line.startswith("Видеокарта") and "gpu" not in req:
+            req["gpu"] = line.split(":", 1)[1].strip()
+        elif line.startswith("Место на диске") and "disk" not in req:
+            req["disk"] = line.split(":", 1)[1].strip()
+    return req
 
 
 # ---------- Оценка бота ----------
@@ -343,6 +456,11 @@ def _price_rub(it):
         return 0
 
 
+def _short(s, limit=90):
+    s = (s or "").strip()
+    return s if len(s) <= limit else s[:limit - 1].rstrip() + "…"
+
+
 def build_embed(it):
     percent = it.get("discount_percent", 0)
     old = _fmt_price(it.get("original_price"))
@@ -365,11 +483,13 @@ def build_embed(it):
     else:
         price_line = f"скидка −{percent}%"
 
-    # Отзывы
+    # Отзывы: описание + процент из числа положительных
     summary = (reviews.get("review_score_desc") or "").strip()
-    total_reviews = reviews.get("total_reviews")
+    total_reviews = reviews.get("total_reviews") or 0
+    positive = reviews.get("total_positive") or 0
     if summary and total_reviews:
-        reviews_text = f"{summary} ({_fmt_num(total_reviews)})"
+        pct = round(positive / total_reviews * 100)
+        reviews_text = f"{summary} — {pct}% из {_fmt_num(total_reviews)}"
     elif summary:
         reviews_text = summary
     else:
@@ -393,10 +513,16 @@ def build_embed(it):
     except (KeyError, TypeError):
         release = "нет данных"
 
+    # Издатель
+    publishers = ", ".join(details.get("publishers") or []) or "нет данных"
+
     # Жанры
     genres = ", ".join(g.get("description", "") for g in details.get("genres") or [])
     if not genres:
         genres = "нет данных"
+
+    # Системные требования (минимальные)
+    req = parse_requirements((details.get("pc_requirements") or {}).get("minimum"))
 
     # Все метрики — простыми строками «название: значение» в описании.
     # Так список идёт подряд и не разъезжается на колонки.
@@ -407,14 +533,20 @@ def build_embed(it):
              f"🃏 Карточки: {cards_text}\n"
              f"🏆 Достижений: {achievements}\n"
              f"📅 Релиз: {release}\n"
-             f"🎮 Жанры: {genres}\n\n"
+             f"🏢 Издатель: {_short(publishers)}\n"
+             f"🧩 Жанры: {_short(genres)}\n"
+             f"💻 ОС: {_short(req.get('os', 'нет данных'))}\n"
+             f"⚙️ Процессор: {_short(req.get('cpu', 'нет данных'))}\n"
+             f"🧠 ОЗУ: {_short(req.get('ram', 'нет данных'))}\n"
+             f"🎮 Видеокарта: {_short(req.get('gpu', 'нет данных'))}\n"
+             f"💾 Место на диске: {_short(req.get('disk', 'нет данных'))}\n\n"
              f"{(details.get('short_description') or '').strip()[:900]}\n\n"
              f"🔗 [Открыть страницу игры в Steam]({url})")
 
     embed = {
         "title": it.get("name", "Без названия"),
         "url": url,
-        "description": descr,
+        "description": descr[:4096],
         "color": 0x1B1F22,
         "footer": {"text": "Steam"},
     }

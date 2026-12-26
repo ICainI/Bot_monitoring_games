@@ -5,6 +5,7 @@ on:
 
 permissions:
   contents: write
+  workflows: write
 
 jobs:
   restructure:
@@ -77,14 +78,15 @@ jobs:
 
       - name: Коммит и push
         run: |
+          find . -name __pycache__ -type d -prune -exec rm -rf {} +
           git config user.name "github-actions"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git rm -q --ignore-unmatch restructure_bots.sh .github/workflows/restructure.yml .github/workflows/restructure_workflow.yml || true
           git ls-files -z | while IFS= read -r -d '' f; do
             case "$f" in
               *bots_restructure*zip) git rm -q "$f"; echo "удалён: $f";;
             esac
           done
-          git rm -q --ignore-unmatch restructure_bots.sh .github/workflows/restructure.yml || true
           git add -A
           git diff --cached --quiet || git commit -m "Разложил боты по папкам: bot/steam, bot/cs2, bot/epic_games, bot/discord"
           git push || (git fetch origin main && git rebase -X theirs origin/main && git push)

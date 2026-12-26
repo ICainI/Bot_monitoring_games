@@ -19,6 +19,7 @@ import logging
 import os
 import re
 import sys
+import time
 from datetime import datetime, timezone, timedelta
 
 import requests
@@ -43,6 +44,7 @@ HLTV_URL = os.getenv("HLTV_URL",
 
 SEEN_FILE = "data/seen_results_discord.json"   # история уже отправленных итогов
 TZ = timezone(timedelta(hours=3))         # часовой пояс сообщений (МСК)
+SEND_PAUSE = float(os.getenv("SEND_PAUSE", "0.6"))  # пауза между сообщениями, с
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
 log = logging.getLogger("cs2_discord_bot")
@@ -269,9 +271,11 @@ def build_embeds(matches):
 
 
 def send(embeds):
-    # Discord принимает максимум 10 embeds в одном сообщении
-    for i in range(0, len(embeds), 10):
-        r = requests.post(WEBHOOK_URL, json={"embeds": embeds[i:i + 10]}, timeout=30)
+    # один итог — одно сообщение в канал (с паузой на случай лимитов вебхука)
+    for i, e in enumerate(embeds):
+        if i:
+            time.sleep(SEND_PAUSE)
+        r = requests.post(WEBHOOK_URL, json={"embeds": [e]}, timeout=30)
         r.raise_for_status()
 
 

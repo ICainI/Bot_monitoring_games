@@ -9,8 +9,11 @@ import xml.etree.ElementTree as ET
 
 import requests
 
-STATE_FILE = "data/daily_content_state.json"
-LIBRARY_FILE = "data/word_library.json"
+# Состояние и библиотека — рядом со скриптом (bot/discord/data/).
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+os.makedirs(os.path.join(BASE_DIR, "data"), exist_ok=True)
+STATE_FILE = os.path.join(BASE_DIR, "data", "daily_content_state.json")
+LIBRARY_FILE = os.path.join(BASE_DIR, "data", "word_library.json")
 
 # --- Источники ---
 MEME_SUBREDDIT = os.getenv("MEME_SUBREDDIT", "Pikabu")

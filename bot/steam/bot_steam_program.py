@@ -29,7 +29,12 @@ import requests
 # ----------------------- настройки (можно менять через env) -----------------
 
 WEBHOOK_URL = os.environ.get("DISCORD_BOT_PROGRAM", "").strip()
-STATE_FILE = os.environ.get("STATE_FILE", "data/program_state.json")
+# Файл состояния — рядом со скриптом (bot/steam/data/); переменной окружения
+# STATE_FILE можно задать другой путь, если понадобится.
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+os.makedirs(os.path.join(BASE_DIR, "data"), exist_ok=True)
+STATE_FILE = os.environ.get("STATE_FILE",
+                            os.path.join(BASE_DIR, "data", "program_state.json"))
 MODE = os.environ.get("MODE", "monitor").strip().lower()
 
 SCAN_PAGES_RECENT = int(os.environ.get("SCAN_PAGES_RECENT", "4"))   # страницы «новинки»

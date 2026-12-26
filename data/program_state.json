@@ -1,0 +1,278 @@
+{
+ "sent": {},
+ "candidates": {
+  "431960": {
+   "score": 70,
+   "name": "Wallpaper Engine",
+   "released": null,
+   "review_pct": 97,
+   "review_count": 94531,
+   "review_desc": "Крайне положительные",
+   "ts": "2026-12-26T19:48:00+00:00"
+  },
+  "908520": {
+   "score": 68,
+   "name": "fpsVR",
+   "released": null,
+   "review_pct": 97,
+   "review_count": 2330,
+   "review_desc": "Крайне положительные",
+   "ts": "2026-12-26T19:48:00+00:00"
+  },
+  "629520": {
+   "score": 70,
+   "name": "Soundpad",
+   "released": null,
+   "review_pct": 96,
+   "review_count": 47204,
+   "review_desc": "Крайне положительные",
+   "ts": "2026-12-26T19:48:00+00:00"
+  },
+  "3882070": {
+   "score": 81,
+   "name": "Nomad Sculpt",
+   "released": "2026-12-21",
+   "review_pct": 95,
+   "review_count": 21,
+   "review_desc": "Положительные",
+   "ts": "2026-12-26T19:48:00+00:00"
+  },
+  "665300": {
+   "score": 48,
+   "name": "Stream Avatars",
+   "released": "2017-07-26",
+   "review_pct": 95,
+   "review_count": 2327,
+   "review_desc": "Крайне положительные",
+   "ts": "2026-12-26T19:48:00+00:00"
+  },
+  "431730": {
+   "score": 63,
+   "name": "Aseprite",
+   "released": null,
+   "review_pct": 97,
+   "review_count": 1827,
+   "review_desc": "Крайне положительные",
+   "ts": "2026-12-26T19:48:00+00:00"
+  },
+  "3431440": {
+   "score": 69,
+   "name": "Sound Blocks",
+   "released": "2026-12-14",
+   "review_pct": 94,
+   "review_count": 18,
+   "review_desc": "Положительные",
+   "ts": "2026-12-26T19:48:00+00:00"
+  },
+  "220700": {
+   "score": 48,
+   "name": "RPG Maker VX Ace",
+   "released": "2012-12-10",
+   "review_pct": 94,
+   "review_count": 3179,
+   "review_desc": "Очень положительные",
+   "ts": "2026-12-26T19:48:00+00:00"
+  },
+  "280680": {
+   "score": 62,
+   "name": "Krita",
+   "released": "2014-06-10",
+   "review_pct": 94,
+   "review_count": 1942,
+   "review_desc": "Очень положительные",
+   "ts": "2026-12-26T19:48:00+00:00"
+  },
+  "1366800": {
+   "score": 51,
+   "name": "Crosshair X",
+   "released": "2020-08-17",
+   "review_pct": 92,
+   "review_count": 7441,
+   "review_desc": "Очень положительные",
+   "ts": "2026-12-26T19:48:00+00:00"
+  },
+  "1283970": {
+   "score": 64,
+   "name": "YoloMouse - Universal Cursor Changer",
+   "released": "2020-05-01",
+   "review_pct": 92,
+   "review_count": 3073,
+   "review_desc": "Очень положительные",
+   "ts": "2026-12-26T19:48:00+00:00"
+  },
+  "616720": {
+   "score": 62,
+   "name": "Live2DViewerEX",
+   "released": "2021-12-31",
+   "review_pct": 92,
+   "review_count": 3507,
+   "review_desc": "Очень положительные",
+   "ts": "2026-12-26T19:48:00+00:00"
+  },
+  "1477830": {
+   "score": 64,
+   "name": "HudSight - оверлей прицела",
+   "released": "2021-01-05",
+   "review_pct": 90,
+   "review_count": 2024,
+   "review_desc": "Очень положительные",
+   "ts": "2026-12-26T19:48:00+00:00"
+  },
+  "5296660": {
+   "score": 73,
+   "name": "Local Realm",
+   "released": "2026-10-30",
+   "review_pct": 100,
+   "review_count": 56,
+   "review_desc": "Очень положительные",
+   "ts": "2026-12-26T19:48:00+00:00"
+  },
+  "4341170": {
+   "score": 85,
+   "name": "upeum",
+   "released": "2026-12-11",
+   "review_pct": 100,
+   "review_count": 26,
+   "review_desc": "Положительные",
+   "ts": "2026-12-26T19:48:00+00:00"
+  },
+  "4059160": {
+   "score": 71,
+   "name": "Kenney Game Assets All-in-1",
+   "released": "2026-12-10",
+   "review_pct": 100,
+   "review_count": 10,
+   "review_desc": "Положительные",
+   "ts": "2026-12-26T19:48:00+00:00"
+  },
+  "4301100": {
+   "score": 64,
+   "name": "EmoteLab",
+   "released": null,
+   "review_pct": 96,
+   "review_count": 1246,
+   "review_desc": "Крайне положительные",
+   "ts": "2026-12-26T19:48:00+00:00"
+  },
+  "1096900": {
+   "score": 49,
+   "name": "RPG Maker MZ",
+   "released": "2020-08-27",
+   "review_pct": 86,
+   "review_count": 2046,
+   "review_desc": "Очень положительные",
+   "ts": "2026-12-26T19:48:00+00:00"
+  },
+  "1068820": {
+   "score": 58,
+   "name": "OVR Toolkit - Desktop Overlay",
+   "released": "2019-06-28",
+   "review_pct": 86,
+   "review_count": 3174,
+   "review_desc": "Очень положительные",
+   "ts": "2026-12-26T19:48:00+00:00"
+  },
+  "3625270": {
+   "score": 66,
+   "name": "MateEngine",
+   "released": "2025-04-16",
+   "review_pct": 97,
+   "review_count": 1081,
+   "review_desc": "Крайне положительные",
+   "ts": "2026-12-26T19:48:00+00:00"
+  },
+  "4721090": {
+   "score": 68,
+   "name": "ScagJPT",
+   "released": "2026-08-21",
+   "review_pct": 97,
+   "review_count": 976,
+   "review_desc": "Крайне положительные",
+   "ts": "2026-12-26T19:48:00+00:00"
+  },
+  "4940750": {
+   "score": 67,
+   "name": "Vealo - Clean Desktop",
+   "released": "2026-08-05",
+   "review_pct": 93,
+   "review_count": 1269,
+   "review_desc": "Очень положительные",
+   "ts": "2026-12-26T19:48:00+00:00"
+  },
+  "4255580": {
+   "score": 55,
+   "name": "Mouse X",
+   "released": "2026-06-10",
+   "review_pct": 97,
+   "review_count": 924,
+   "review_desc": "Крайне положительные",
+   "ts": "2026-12-26T19:48:00+00:00"
+  },
+  "235900": {
+   "score": 64,
+   "name": "RPG Maker XP",
+   "released": "2013-12-13",
+   "review_pct": 93,
+   "review_count": 1202,
+   "review_desc": "Очень положительные",
+   "ts": "2026-12-26T19:48:00+00:00"
+  },
+  "4088380": {
+   "score": 67,
+   "name": "StoryFlow Editor",
+   "released": "2026-12-11",
+   "review_pct": 94,
+   "review_count": 37,
+   "review_desc": "Положительные",
+   "ts": "2026-12-26T19:48:00+00:00"
+  },
+  "248170": {
+   "score": 60,
+   "name": "Clickteam Fusion 2.5",
+   "released": "2013-12-05",
+   "review_pct": 87,
+   "review_count": 1581,
+   "review_desc": "Очень положительные",
+   "ts": "2026-12-26T19:48:00+00:00"
+  },
+  "5494780": {
+   "score": 72,
+   "name": "IconDeck",
+   "released": "2026-12-04",
+   "review_pct": 92,
+   "review_count": 63,
+   "review_desc": "Очень положительные",
+   "ts": "2026-12-26T19:48:00+00:00"
+  },
+  "5244020": {
+   "score": 81,
+   "name": "Charly TTS",
+   "released": "2026-12-01",
+   "review_pct": 92,
+   "review_count": 26,
+   "review_desc": "Положительные",
+   "ts": "2026-12-26T19:48:00+00:00"
+  },
+  "3796350": {
+   "score": 58,
+   "name": "My Auto Clicker",
+   "released": null,
+   "review_pct": 92,
+   "review_count": 1023,
+   "review_desc": "Очень положительные",
+   "ts": "2026-12-26T19:48:00+00:00"
+  },
+  "979710": {
+   "score": 61,
+   "name": "Easy Pose",
+   "released": "2026-05-27",
+   "review_pct": 92,
+   "review_count": 979,
+   "review_desc": "Очень положительные",
+   "ts": "2026-12-26T19:48:00+00:00"
+  }
+ },
+ "last_pick": null,
+ "last_send": null,
+ "last_monitor": "2026-12-26T19:48:00+00:00"
+}

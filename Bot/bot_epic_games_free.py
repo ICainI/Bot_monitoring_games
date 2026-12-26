@@ -15,7 +15,12 @@ def _clean_url(raw):
 
 WEBHOOK_URL = _clean_url(os.getenv("WEBHOOK_URL", ""))
 
-SEEN_FILE = "data/seen_epic_free.json"   # история уже отправленных раздач
+# Файл истории лежит рядом со скриптом: путь не зависит от того,
+# из какого каталога запущен бот (локально, cron, GitHub Actions).
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+DATA_DIR = os.path.join(BASE_DIR, "data")
+SEEN_FILE = os.path.join(DATA_DIR, "seen_epic_free.json")
+
 TZ = timezone(timedelta(hours=3))   # часовой пояс сообщений (МСК)
 
 API_URL = ("https://store-site-backend-static.ak.epicgames.com/"
@@ -34,8 +39,22 @@ def load_seen():
 
 
 def save_seen(seen):
+    os.makedirs(DATA_DIR, exist_ok=True)
     with open(SEEN_FILE, "w", encoding="utf-8") as f:
         json.dump(sorted(seen), f)
+
+
+def _game_id(game):
+    """Стабильный идентификатор игры: одинаков при каждом запросе API.
+
+    Именно по нему дедуплицируем — а не по датам оффера, которые Epic
+    может сдвинуть на несколько минут и тем самым «создать» дубль.
+    """
+    return (game.get("id")
+            or game.get("productSlug")
+            or game.get("urlSlug")
+            or game.get("title")
+            or "unknown")
 
 
 def fetch_promotions():
@@ -76,25 +95,36 @@ def collect_free_games(elements):
 
     Нюанс Epic: у бесплатной игры discountPercentage == 0 (итоговая цена —
     0% от обычной), поэтому проверяем именно ноль, а не 100.
+
+    На каждую игру берём ровно одно предложение: среди активных — с самой
+    поздней датой окончания, среди будущих — с самым ранним стартом.
+    Так одна игра не уйдёт в сообщение дважды за один запуск.
     """
     now = datetime.now(timezone.utc)
     current, upcoming = [], []
 
     for g in elements:
-        active = [o for o in _offers(g, "promotionalOffers") if _is_free_offer(o)]
-        future = [o for o in _offers(g, "upcomingPromotionalOffers") if _is_free_offer(o)]
-
-        for o in active:
+        active = []
+        for o in _offers(g, "promotionalOffers"):
+            if not _is_free_offer(o):
+                continue
             start = _parse(o.get("startDate"))
             end = _parse(o.get("endDate"))
             if start and end and start <= now <= end:
-                current.append((g, start, end))
-        for o in future:
+                active.append((start, end))
+        if active:
+            current.append((g, *max(active, key=lambda x: x[1])))
+
+        future = []
+        for o in _offers(g, "upcomingPromotionalOffers"):
+            if not _is_free_offer(o):
+                continue
             start = _parse(o.get("startDate"))
+            end = _parse(o.get("endDate"))
             if start and start > now:
-                # если раздача ещё не началась — берём ближайшую будущую
-                if not any(x[0].get("id") == g.get("id") for x in upcoming):
-                    upcoming.append((g, start, _parse(o.get("endDate"))))
+                future.append((start, end))
+        if future:
+            upcoming.append((g, *min(future, key=lambda x: x[0])))
 
     return current, upcoming
 
@@ -185,26 +215,28 @@ def job():
         log.info("Бесплатно сейчас: %d, ожидается: %d", len(current), len(upcoming))
 
         seen = load_seen()
-        new_keys = set()
-        for g, start, end in current + upcoming:
-            key = f"{g.get('id')}_{start}_{end}"
-            if key not in seen:
-                new_keys.add(key)
 
-        if not new_keys:
+        # Новое — только то, чего ещё не было в истории.
+        fresh = [(g, s, e) for g, s, e in current + upcoming
+                 if _game_id(g) not in seen]
+
+        if fresh:
+            fresh_ids = {_game_id(g) for g, _, _ in fresh}
+            fresh_current = [x for x in current if _game_id(x[0]) in fresh_ids]
+            fresh_upcoming = [x for x in upcoming if _game_id(x[0]) in fresh_ids]
+            embeds = build_embeds(fresh_current, "now") + build_embeds(fresh_upcoming, "upcoming")
+            send(embeds)
+            log.info("Отправлено в Discord: %d раздач", len(fresh))
+        else:
             log.info("Новых раздач нет")
-            save_seen(seen)   # создаём/обновляем файл истории в любом случае
-            return
 
-        fresh_current = [(g, s, e) for g, s, e in current
-                         if f"{g.get('id')}_{s}_{e}" in new_keys]
-        fresh_upcoming = [(g, s, e) for g, s, e in upcoming
-                          if f"{g.get('id')}_{s}_{e}" in new_keys]
-
-        embeds = build_embeds(fresh_current, "now") + build_embeds(fresh_upcoming, "upcoming")
-        send(embeds)
-        save_seen(seen | new_keys)
-        log.info("Отправлено в Discord: %d раздач", len(new_keys))
+        # История хранит id объявленных игр. Игры, которые пропали из раздачи,
+        # из истории удаляются: если та же игра появится заново (новая раздача
+        # или Epic вернёт оффер) — бот снова пришлёт сообщение. А пока раздача
+        # идёт, сдвиг дат оффера дубль не создаст.
+        active = {_game_id(g) for g, _, _ in current + upcoming}
+        save_seen({gid for gid in seen if gid in active}
+                  | {_game_id(g) for g, _, _ in fresh})
     except Exception:
         log.exception("Ошибка в цикле")
         sys.exit(1)

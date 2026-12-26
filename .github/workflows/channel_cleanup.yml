@@ -30,4 +30,4 @@ jobs:
         env:
           DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
           KEEP_PER_CHANNEL: "50"
-        run: python Bot/bot_channel_cleanup.py
+        run: python bot/discord/bot_channel_cleanup.py

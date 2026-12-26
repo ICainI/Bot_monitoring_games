@@ -30,13 +30,13 @@ jobs:
         env:
           MODE: send
           DISCORD_BOT_PROGRAM: ${{ secrets.DISCORD_BOT_PROGRAM }}
-        run: python Bot/bot_steam_program.py
+        run: python bot/steam/bot_steam_program.py
 
       - name: Коммит состояния
         run: |
           git config user.name "github-actions"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add data/
+          git add bot/steam/data/
           git commit -m "отправил программу дня" || echo "нет изменений"
           git fetch origin main
           git rebase -X theirs origin/main || { git rebase --abort; true; }

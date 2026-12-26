@@ -1,0 +1,90 @@
+name: Restructure bots
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  restructure:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Перенос файлов по папкам
+        run: |
+          set -e
+          move() {
+            if git ls-files --error-unmatch "$1" >/dev/null 2>&1; then
+              git mv "$1" "$2"
+              echo "перенесён: $1 -> $2"
+            else
+              echo "пропущен (нет в git): $1"
+            fi
+          }
+
+          mkdir -p bot/steam/data bot/epic_games/data bot/cs2/data bot/discord/data
+
+          move Bot/bot_steam_discounts.py bot/steam/bot_steam_discounts.py
+          move Bot/bot_steam_program.py   bot/steam/bot_steam_program.py
+          move data/steam_state.json      bot/steam/data/steam_state.json
+          move data/program_state.json    bot/steam/data/program_state.json
+
+          move Bot/bot_epic_games_free.py  bot/epic_games/bot_epic_games_free.py
+          move Bot/data/seen_epic_free.json bot/epic_games/data/seen_epic_free.json
+
+          move Bot/bot_discord_cs2_raspisanie.py bot/cs2/bot_discord_cs2_raspisanie.py
+          move Bot/bot_results_discord.py        bot/cs2/bot_results_discord.py
+          move data/seen_tournaments_discord.json bot/cs2/data/seen_tournaments_discord.json
+          move data/seen_results_discord.json     bot/cs2/data/seen_results_discord.json
+
+          move Bot/bot_channel_cleanup.py bot/discord/bot_channel_cleanup.py
+          move Bot/bot_roles.py           bot/discord/bot_roles.py
+          move Bot/bot_daily_content.py   bot/discord/bot_daily_content.py
+          move data/guild_points.json       bot/discord/data/guild_points.json
+          move data/daily_content_state.json bot/discord/data/daily_content_state.json
+          move data/word_library.json       bot/discord/data/word_library.json
+
+      - name: Распаковать архив и разложить обновления
+        run: |
+          set -e
+          ZIP=$(ls -1 | grep -i "bots_restructure.*\.zip" | head -n 1)
+          if [ -z "$ZIP" ]; then
+            echo "!!! Архив bots_restructure*.zip не найден в корне репозитория"
+            exit 1
+          fi
+          unzip -o "$ZIP" -d /tmp/restr
+          cp -a /tmp/restr/bot/. bot/
+          for f in /tmp/restr/.github/workflows/*.yml; do
+            b=$(basename "$f")
+            if [ "$b" = "main.yml" ] && [ -f .github/workflows/main.yml ] && ! grep -q "bot_results_discord" .github/workflows/main.yml; then
+              echo "!!! main.yml не запускает bot_results_discord — НЕ перезаписан, проверь вручную"
+            else
+              cp "$f" ".github/workflows/$b"
+              echo "обновлён: .github/workflows/$b"
+            fi
+          done
+
+      - name: Проверка компиляции
+        run: python -m py_compile bot/steam/*.py bot/epic_games/*.py bot/cs2/*.py bot/discord/*.py
+
+      - name: Коммит и push
+        run: |
+          git config user.name "github-actions"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git ls-files -z | while IFS= read -r -d '' f; do
+            case "$f" in
+              *bots_restructure*zip) git rm -q "$f"; echo "удалён: $f";;
+            esac
+          done
+          git rm -q --ignore-unmatch restructure_bots.sh .github/workflows/restructure.yml || true
+          git add -A
+          git diff --cached --quiet || git commit -m "Разложил боты по папкам: bot/steam, bot/cs2, bot/epic_games, bot/discord"
+          git push || (git fetch origin main && git rebase -X theirs origin/main && git push)

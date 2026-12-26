@@ -1,0 +1,42 @@
+name: Epic Free Games
+
+on:
+  schedule:
+    - cron: "0 */4 * * *"   # каждые 4 часа
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+# чтобы два запуска не наезжали друг на друга
+concurrency:
+  group: epic-free
+  cancel-in-progress: false
+
+jobs:
+  epic-free:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # полная история — нужна для rebase и push
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - run: pip install requests
+
+      - name: Запустить бота
+        run: python bot/epic_games/bot_epic_games_free.py
+        env:
+          WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_EPIC_GAMES }}
+
+      - name: Сохранить историю раздач
+        run: |
+          git config user.name "epic-bot"
+          git config user.email "epic-bot@users.noreply.github.com"
+          git pull --rebase --autostash origin main
+          if [ -d bot/epic_games/data ]; then git add -A bot/epic_games/data; fi
+          git diff --cached --quiet || git commit -m "update epic seen [skip ci]"
+          git push

@@ -50,6 +50,7 @@ W_ACHIEV = 5        # количество достижений
 W_CARDS = 5         # наличие карточек Steam
 
 TZ = timezone(timedelta(hours=3))  # МСК
+SEND_PAUSE = float(os.getenv("SEND_PAUSE", "0.6"))  # пауза между сообщениями, с
 
 API_URL = "https://store.steampowered.com/api/featuredcategories/?l=russian&cc=ru"
 SEARCH_URL = "https://store.steampowered.com/search/results/"
@@ -561,8 +562,12 @@ def build_embeds(items):
 
 
 def send(url, embeds):
-    r = requests.post(url, json={"embeds": embeds}, timeout=30)
-    r.raise_for_status()
+    # одна карточка — одно сообщение, с паузой между сообщениями
+    for i, e in enumerate(embeds):
+        if i:
+            time.sleep(SEND_PAUSE)
+        r = requests.post(url, json={"embeds": [e]}, timeout=30)
+        r.raise_for_status()
 
 
 # ---------- Каналы ----------

@@ -8,6 +8,11 @@ on:
 permissions:
   contents: write
 
+# чтобы два запуска не наезжали друг на друга
+concurrency:
+  group: discord-roles-sync
+  cancel-in-progress: false
+
 jobs:
   run:
     runs-on: ubuntu-latest
@@ -28,6 +33,9 @@ jobs:
       - name: Commit points
         run: |
           git config user.name "github-actions"
-          git config user.email "github-actions@github.com"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add bot/discord/data/
-          git diff --cached --quiet || git commit -m "обновил очки участников" && git push
+          git diff --cached --quiet || git commit -m "обновил очки участников"
+          # подтягиваем свежие коммиты других ботов; при конфликте побеждает наша версия
+          git pull --rebase --autostash origin main || (git fetch origin main && git rebase -X theirs origin/main)
+          git push origin main || (git fetch origin main && git rebase -X theirs origin/main && git push)

@@ -6,14 +6,13 @@ CS2-бот расписания (PandaScore → Discord).
 Формат: карточка на каждый матч. В описании — блок каждой команды:
     Название — HLTV #N · общий WR X% (N матчей) · против соперника Y%
     Состав: ник1, ник2, ... (или «нет данных»)
-    Тренер: нет (PandaScore для CS2 тренеров не отдаёт)
-Внизу — картинка «лого VS лого», как раньше.
+Каждый матч — отдельным сообщением в Discord.
 
 Источники:
   PandaScore  /csgo/matches/upcoming        — будущие матчи, эмблемы команд
               /csgo/teams/{id}/matches      — вин-рейт и очный счёт (H2H)
-              /csgo/teams/{id}              — состав (поле players)
-              /csgo/teams/{id}/stats        — топ-карта (план Historical; при 403 — «нет данных»)
+              /csgo/teams/{id}              — состав (поле players; если пусто —
+                                              /csgo/players?filter[team_id])
   HLTV        бесплатный JSON-экспорт мирового рейтинга (номер, состав пятерки)
 
 HLTV-рейтинг: если команда не нашлась в рейтинге — номер не показывается.
@@ -27,10 +26,8 @@ import re
 import sys
 import time
 from datetime import datetime, timezone, timedelta
-from io import BytesIO
 
 import requests
-from PIL import Image, ImageDraw, ImageFont
 
 
 def _clean(raw):
@@ -54,13 +51,8 @@ WR_RANGE_DAYS = int(os.getenv("WR_RANGE_DAYS", "90"))       # окно расч�
 WR_PER_PAGE = int(os.getenv("WR_PER_PAGE", "100"))          # сколько последних матчей брать
 WR_MIN_MATCHES = int(os.getenv("WR_MIN_MATCHES", "3"))      # меньше матчей — «нет данных»
 MAX_WR_REQUESTS = int(os.getenv("MAX_WR_REQUESTS", "40"))   # максимум запросов матчей команд за прогон
-MAX_ROSTER_REQUESTS = int(os.getenv("MAX_ROSTER_REQUESTS", "20"))  # запросов /teams/{id} за прогон
+MAX_ROSTER_REQUESTS = int(os.getenv("MAX_ROSTER_REQUESTS", "60"))  # запросов составов за прогон
 WR_PAUSE = float(os.getenv("WR_PAUSE", "0.2"))              # пауза между запросами, с
-
-# --- Топ-карта ---
-TOP_MAP_GAMES = int(os.getenv("TOP_MAP_GAMES", "50"))        # сколько последних игр анализировать
-TOP_MAP_MIN_GAMES = int(os.getenv("TOP_MAP_MIN_MATCHES", "3"))  # минимум игр на карте для показа
-MAX_STATS_REQUESTS = int(os.getenv("MAX_STATS_REQUESTS", "40"))  # запросов /csgo/teams/{id}/stats за прогон
 
 # --- HLTV-рейтинг ---
 HLTV_URL = os.getenv("HLTV_URL",
@@ -70,29 +62,10 @@ HLTV_URL = os.getenv("HLTV_URL",
 MAX_MATCHES_PER_RUN = int(os.getenv("MAX_MATCHES_PER_RUN", "0"))  # 0 — без ограничения
 SEND_PAUSE = float(os.getenv("SEND_PAUSE", "1.0"))        # пауза между сообщениями, с
 
-# --- Картинка ---
-LOGO_SIZE = 256          # высота картинки с эмблемами
-FONT_CANDIDATES = [
-    "DejaVuSans-Bold.ttf",
-    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-]
-
 TBD_ALIASES = {"tbd", "tba", "unknown", ""}
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
 log = logging.getLogger("cs2_discord_bot")
-
-
-def _get_font(size):
-    for path in FONT_CANDIDATES:
-        try:
-            return ImageFont.truetype(path, size)
-        except OSError:
-            continue
-    try:
-        return ImageFont.load_default(size=size)
-    except TypeError:
-        return ImageFont.load_default()
 
 
 def load_seen():
@@ -214,63 +187,6 @@ def fetch_team_detail(team_id):
     return ps_get(f"/csgo/teams/{team_id}", {}) or {}
 
 
-_stats_unavailable = False  # /stats требует план Historical; после 403 больше не дёргаем
-
-
-def fetch_team_stats(team_id):
-    """Статистика команды по играм (/csgo/teams/{id}/stats, план Historical).
-
-    Возвращает объект с last_games (карта, победитель) или None.
-    """
-    global _stats_unavailable
-    if _stats_unavailable:
-        return None
-    headers = {"Authorization": f"Bearer {API_KEY}"}
-    try:
-        r = requests.get(f"https://api.pandascore.co/csgo/teams/{team_id}/stats",
-                         params={"games_count": TOP_MAP_GAMES}, headers=headers, timeout=30)
-    except requests.RequestException as e:
-        log.warning("PandaScore stats: %s", e)
-        return None
-    if r.status_code == 403:
-        _stats_unavailable = True
-        log.warning("Топ-карты недоступны: план PandaScore не включает /stats (нужен Historical)")
-        return None
-    if r.status_code != 200:
-        log.warning("PandaScore stats → HTTP %s", r.status_code)
-        return None
-    try:
-        return r.json()
-    except ValueError:
-        return None
-
-
-def top_map(team_id, stats_data):
-    """Лучшая карта: (название, % побед, побед, всего игр) или None.
-
-    Считает по last_games из /csgo/teams/{id}/stats; на карте должно быть
-    минимум TOP_MAP_MIN_GAMES игр.
-    """
-    counts = {}
-    wins = {}
-    for g in (stats_data or {}).get("last_games") or []:
-        if not g.get("finished"):
-            continue
-        mname = ((g.get("map") or {}).get("name") or "?")
-        counts[mname] = counts.get(mname, 0) + 1
-        if (g.get("winner") or {}).get("id") == team_id:
-            wins[mname] = wins.get(mname, 0) + 1
-    best = None
-    for name, played in counts.items():
-        if played < TOP_MAP_MIN_GAMES:
-            continue
-        w = wins.get(name, 0)
-        pct = w / played * 100
-        if best is None or pct > best[1] or (pct == best[1] and played > best[2]):
-            best = (name, round(pct), w, played)
-    return best
-
-
 def team_roster_panda(team_detail):
     """Активные игроки из PandaScore: список ников."""
     players = []
@@ -283,6 +199,25 @@ def team_roster_panda(team_detail):
     return players
 
 
+def fetch_team_players_list(team_id):
+    """Запасной источник состава: /csgo/players?filter[team_id] (доступен на всех планах).
+
+    У части команд (особенно мелких/стримерских) поле players в /teams/{id} пусто,
+    но игроки находятся через фильтр по team_id.
+    """
+    data = ps_get("/csgo/players", {"filter[team_id]": team_id, "per_page": 10})
+    if not isinstance(data, list):
+        return []
+    out = []
+    for p in data:
+        if p.get("active") is False:
+            continue
+        nick = p.get("name") or ""
+        if nick:
+            out.append(nick)
+    return out[:5]
+
+
 class StatsFetcher:
     """Кеш списков матчей/составов команд + бюджет запросов на прогон."""
 
@@ -290,11 +225,8 @@ class StatsFetcher:
         self._matches = {}
         self._wr = {}
         self._roster = {}
-        self._stats = {}
-        self._topmap = {}
         self.budget = MAX_WR_REQUESTS
         self.roster_budget = MAX_ROSTER_REQUESTS
-        self.stats_budget = MAX_STATS_REQUESTS
 
     def matches(self, team_id):
         if team_id not in self._matches:
@@ -319,20 +251,15 @@ class StatsFetcher:
             if self.roster_budget <= 0:
                 self._roster[team_id] = []
             else:
-                self._roster[team_id] = team_roster_panda(fetch_team_detail(team_id))
+                detail = fetch_team_detail(team_id)
+                roster = team_roster_panda(detail)
+                if not roster:
+                    # поле players пусто — пробуем список игроков по фильтру team_id
+                    roster = fetch_team_players_list(team_id)
+                self._roster[team_id] = roster
                 self.roster_budget -= 1
                 time.sleep(WR_PAUSE)
         return self._roster[team_id]
-
-    def top_map(self, team_id):
-        if team_id not in self._topmap:
-            if self.stats_budget <= 0:
-                self._topmap[team_id] = None
-            else:
-                self._topmap[team_id] = top_map(team_id, fetch_team_stats(team_id))
-                self.stats_budget -= 1
-                time.sleep(WR_PAUSE)
-        return self._topmap[team_id]
 
 
 # ----------------------- HLTV-рейтинг -----------------------
@@ -400,63 +327,6 @@ def roster_for(team, stats):
     return stats.roster(team["id"]) if team.get("id") is not None else []
 
 
-# ----------------------- Картинка «лого VS лого» -----------------------
-
-def _load_image(url):
-    if not url:
-        return None
-    try:
-        r = requests.get(url, timeout=15)
-        r.raise_for_status()
-        return Image.open(BytesIO(r.content)).convert("RGBA")
-    except Exception:
-        return None
-
-
-def build_vs_image(url1, url2):
-    """Склеивает две эмблемы в одну картинку 'лого — VS — лого'.
-
-    Возвращает BytesIO с PNG или None, если хоть одной эмблемы нет.
-    """
-    img1 = _load_image(url1)
-    img2 = _load_image(url2)
-    if not img1 or not img2:
-        return None
-
-    def prep(img):
-        img = img.copy()
-        img.thumbnail((LOGO_SIZE, LOGO_SIZE), Image.LANCZOS)
-        return img
-
-    img1, img2 = prep(img1), prep(img2)
-
-    margin, gap = 12, 70
-    h = LOGO_SIZE + margin * 2
-    w = margin + img1.width + gap + img2.width + margin
-    canvas = Image.new("RGBA", (w, h), (32, 34, 37, 255))  # тёмный фон Discord
-
-    canvas.paste(img1, (margin, (h - img1.height) // 2), img1)
-    canvas.paste(img2, (margin + img1.width + gap, (h - img2.height) // 2), img2)
-
-    d = ImageDraw.Draw(canvas)
-    font = _get_font(40)
-    text = "VS"
-    bbox = d.textbbox((0, 0), text, font=font)
-    tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
-    cx = margin + img1.width + gap // 2
-    d.text(
-        (cx - tw / 2 - bbox[0], h / 2 - th / 2 - bbox[1]),
-        text,
-        font=font,
-        fill=(235, 235, 235, 255),
-    )
-
-    buf = BytesIO()
-    canvas.convert("RGB").save(buf, format="PNG")
-    buf.seek(0)
-    return buf
-
-
 # ----------------------- Пост -----------------------
 
 def _plural(n, one, few, many):
@@ -503,25 +373,16 @@ def team_block(opp, other_name, stats):
     roster = roster_for(opp, stats)
     roster_str = ", ".join(roster[:5]) if roster else "нет данных"
 
-    tm = stats.top_map(opp["id"]) if (stats and opp.get("id") is not None) else None
-    if tm:
-        map_line = (f"Топ-карта: {tm[0]} ({tm[1]}%, {tm[2]} из {tm[3]} "
-                    f"{_plural(tm[3], 'игры', 'игр', 'игр')})")
-    else:
-        map_line = "Топ-карта: нет данных"
-
     return (f"{head}\n"
-            f"Состав: {roster_str}\n"
-            f"{map_line}")
+            f"Состав: {roster_str}")
 
 
 def build_card(m, stats):
-    """Карточка матча: два блока команд + турнир + время + картинка с эмблемами."""
+    """Карточка матча: два блока команд + турнир + время (без вложений)."""
     opponents = [(o.get("opponent") or {}) for o in m.get("opponents", [])]
     names = [op.get("name", "TBD") for op in opponents]
     while len(names) < 2:
         names.append("TBD")
-    logos = [op.get("image_url") for op in opponents]
 
     league = (m.get("league") or {}).get("name", "Неизвестный турнир")
     serie = (m.get("serie") or {}).get("name", "")
@@ -544,14 +405,7 @@ def build_card(m, stats):
         "footer": {"text": "CS2"},
     }
 
-    buf = build_vs_image(logos[0] if logos else None,
-                         logos[1] if len(logos) > 1 else None)
-    if buf is None:
-        # Если обе эмблемы не скачались — хотя бы одна, как раньше
-        if logos and logos[0]:
-            embed["thumbnail"] = {"url": logos[0]}
-
-    return {"embed": embed, "png": buf}
+    return {"embed": embed}
 
 
 def build_cards(matches, stats):
@@ -559,21 +413,9 @@ def build_cards(matches, stats):
 
 
 def send(cards):
-    # каждый матч — отдельным сообщением (1 embed + картинка), с паузой на лимиты Discord
-    for n, c in enumerate(cards):
-        payload = {"embeds": [c["embed"]]}
-        if c["png"]:
-            fn = f"vs_{n}.png"
-            payload["embeds"][0]["image"] = {"url": f"attachment://{fn}"}
-            payload["attachments"] = [{"id": 0, "filename": fn}]
-            r = requests.post(
-                WEBHOOK_URL,
-                data={"payload_json": json.dumps(payload)},
-                files=[("files[0]", (fn, c["png"], "image/png"))],
-                timeout=30,
-            )
-        else:
-            r = requests.post(WEBHOOK_URL, json=payload, timeout=30)
+    # каждый матч — отдельным сообщением (1 embed), с паузой на лимиты Discord
+    for c in cards:
+        r = requests.post(WEBHOOK_URL, json={"embeds": [c["embed"]]}, timeout=30)
         r.raise_for_status()
         time.sleep(SEND_PAUSE)
 

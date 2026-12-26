@@ -1,8 +1,17 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+Epic Games: бесплатные игры → Discord.
+
+Одна раздача — одно сообщение (с паузой SEND_PAUSE между сообщениями).
+"""
+
 import json
 import logging
 import os
 import re
 import sys
+import time
 from datetime import datetime, timezone, timedelta
 
 import requests
@@ -22,6 +31,7 @@ DATA_DIR = os.path.join(BASE_DIR, "data")
 SEEN_FILE = os.path.join(DATA_DIR, "seen_epic_free.json")
 
 TZ = timezone(timedelta(hours=3))   # часовой пояс сообщений (МСК)
+SEND_PAUSE = float(os.getenv("SEND_PAUSE", "0.6"))  # пауза между сообщениями, с
 
 API_URL = ("https://store-site-backend-static.ak.epicgames.com/"
            "freeGamesPromotions?locale=ru&country=RU&allowCountries=RU")
@@ -199,8 +209,11 @@ def build_embeds(pairs, status):
 
 
 def send(embeds):
-    for i in range(0, len(embeds), 10):
-        r = requests.post(WEBHOOK_URL, json={"embeds": embeds[i:i + 10]}, timeout=30)
+    # одна карточка — одно сообщение (с паузой на случай лимитов вебхука)
+    for i, e in enumerate(embeds):
+        if i:
+            time.sleep(SEND_PAUSE)
+        r = requests.post(WEBHOOK_URL, json={"embeds": [e]}, timeout=30)
         r.raise_for_status()
 
 

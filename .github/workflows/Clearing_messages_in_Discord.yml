@@ -1,4 +1,4 @@
-name: Discord Channel Cleanup
+name: Очистка сообщений в дискорде
 
 on:
   schedule:

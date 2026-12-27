@@ -24,7 +24,7 @@ jobs:
       - run: pip install "discord.py>=2.3"
       - run: |
           mkdir -p bot/discord/data
-          if [ ! -f bot/discord/data/guild_points.json ]; then
+          if [ ! -f bot/discord/data/points_roles.json ]; then
             echo '{"message_points": {}, "last_scan": null}' > bot/discord/data/points_roles.json
           fi
       - run: python bot/discord/bot_roles_discord.py

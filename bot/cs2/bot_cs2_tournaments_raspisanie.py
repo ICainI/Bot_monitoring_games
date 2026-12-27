@@ -46,7 +46,7 @@ WEBHOOK_URL = _clean_url(os.getenv("WEBHOOK_URL", ""))
 # История — рядом со скриптом (bot/cs2/data/); путь привязан к самому скрипту.
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 os.makedirs(os.path.join(BASE_DIR, "data"), exist_ok=True)
-SEEN_FILE = os.path.join(BASE_DIR, "data", "seen_tournaments_discord.json")   # история уже отправленных матчей
+SEEN_FILE = os.path.join(BASE_DIR, "data", "seen_cs2_tournaments_raspisanie.json")   # история уже отправленных матчей
 TZ = timezone(timedelta(hours=3))                  # часовой пояс сообщений (МСК)
 
 # --- Вин-рейт и H2H ---

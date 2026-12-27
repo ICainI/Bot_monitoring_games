@@ -10,7 +10,7 @@ import discord
 # Очки участников — рядом со скриптом (bot/discord/data/); путь привязан к самому скрипту.
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 os.makedirs(os.path.join(BASE_DIR, "data"), exist_ok=True)
-STATE_FILE = os.path.join(BASE_DIR, "data", "guild_points.json")
+STATE_FILE = os.path.join(BASE_DIR, "data", "points_roles.json")
 
 # ================== ПРОГРЕССИЯ ==================
 BASE_POINTS = 1400   # порог перехода с роли 1 на роль 2

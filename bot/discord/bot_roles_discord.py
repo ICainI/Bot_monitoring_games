@@ -187,9 +187,13 @@ async def ensure_roles(guild):
 
 
 async def scan_messages(guild, state):
-    """Считает сообщения участников с прошлого запуска (+1 очко за сообщение)."""
+    """Считает сообщения участников с прошлого запуска (+1 очко за сообщение).
+
+    Если last_scan пуст (первый запуск или сброс состояния) — сканируем
+    всю историю с момента создания сервера.
+    """
     last = state.get("last_scan")
-    after = datetime.fromisoformat(last) if last else datetime.now(timezone.utc) - timedelta(days=7)
+    after = datetime.fromisoformat(last) if last else guild.created_at
     counts = {}
     for ch in guild.text_channels:
         try:

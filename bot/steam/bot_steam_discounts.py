@@ -63,7 +63,7 @@ PLAYERS_URL = ("https://api.steampowered.com/"
 # к самому скрипту, поэтому не зависит от того, из какого каталога запущен бот.
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 os.makedirs(os.path.join(BASE_DIR, "data"), exist_ok=True)
-STATE_FILE = os.path.join(BASE_DIR, "data", "steam_state.json")
+STATE_FILE = os.path.join(BASE_DIR, "data", "steam_discounts.json")
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
 log = logging.getLogger("steam_discounts_bot")

@@ -1,4 +1,4 @@
-name: Discord roles sync
+name: Роли в discord 
 
 on:
   schedule:
@@ -27,7 +27,7 @@ jobs:
           if [ ! -f bot/discord/data/guild_points.json ]; then
             echo '{"message_points": {}, "last_scan": null}' > bot/discord/data/guild_points.json
           fi
-      - run: python bot/discord/bot_roles.py
+      - run: python bot/discord/bot_roles_discord.py
         env:
           DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
       - name: Commit points

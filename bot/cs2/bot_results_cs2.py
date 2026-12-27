@@ -45,7 +45,7 @@ HLTV_URL = os.getenv("HLTV_URL",
 # История — рядом со скриптом (bot/cs2/data/); путь привязан к самому скрипту.
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 os.makedirs(os.path.join(BASE_DIR, "data"), exist_ok=True)
-SEEN_FILE = os.path.join(BASE_DIR, "data", "seen_results_discord.json")   # история уже отправленных итогов
+SEEN_FILE = os.path.join(BASE_DIR, "data", "seen_results_cs2.json")   # история уже отправленных итогов
 TZ = timezone(timedelta(hours=3))         # часовой пояс сообщений (МСК)
 SEND_PAUSE = float(os.getenv("SEND_PAUSE", "0.6"))  # пауза между сообщениями, с
 

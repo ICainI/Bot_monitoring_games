@@ -1,4 +1,4 @@
-name: Daily content
+name: Ежедневный контент
 
 on:
   schedule:

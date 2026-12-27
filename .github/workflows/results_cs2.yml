@@ -1,4 +1,4 @@
-name: CS2 бот итогов
+name: CS2 итоги матчей
 
 on:
   schedule:

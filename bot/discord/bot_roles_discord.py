@@ -96,8 +96,10 @@ def load_state():
 
 
 def save_state(state):
-    with open(STATE_FILE, "w", encoding="utf-8") as f:
+    tmp = STATE_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
         json.dump(state, f, ensure_ascii=False)
+    os.replace(tmp, STATE_FILE)
 
 
 # ---------- НИКНЕЙМЫ: только администраторы ----------

@@ -79,9 +79,14 @@ def load_seen():
         return set()
 
 
+SEEN_LIMIT = 5000   # сколько последних записей хранить в истории
+
+
 def save_seen(seen):
-    with open(SEEN_FILE, "w", encoding="utf-8") as f:
-        json.dump(sorted(seen), f)
+    tmp = SEEN_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(sorted(seen)[-SEEN_LIMIT:], f)
+    os.replace(tmp, SEEN_FILE)
 
 
 def match_key(m):

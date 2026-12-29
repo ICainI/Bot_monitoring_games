@@ -46,9 +46,16 @@ def load_state():
         return {}
 
 
+def _write_json_atomic(path, data, **dump_kwargs):
+    """Атомарная запись JSON: временный файл + os.replace."""
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, **dump_kwargs)
+    os.replace(tmp, path)
+
+
 def save_state(state):
-    with open(STATE_FILE, "w", encoding="utf-8") as f:
-        json.dump(state, f, ensure_ascii=False, indent=2)
+    _write_json_atomic(STATE_FILE, state, indent=2)
 
 
 def seen_set(state, key, limit=500):
@@ -282,15 +289,24 @@ def fetch_category_word():
         return {}
 
 
-def fetch_external_words(need):
-    """Живые слова из Викисловаря: [(слово, определение)]. Может вернуть меньше, чем need."""
+def fetch_external_words(need, exclude=None):
+    """Живые слова из Викисловаря: [(слово, определение)]. Может вернуть меньше, чем need.
+
+    exclude — уже использованные слова (word_seen), их не предлагаем повторно.
+    """
+    exclude = set(exclude or ())
     out = []
     seen = set()
 
     # Путь 1: случайные статьи сразу с текстом
     pages = fetch_random_words()
-    candidates = [t for t in pages
-                  if _is_word_title(t) and t not in seen]
+    candidates = []
+    for t in pages:
+        if not _is_word_title(t) or t in seen:
+            continue
+        if (t.split("(")[0].strip() or t) in exclude:
+            continue
+        candidates.append(t)
     random.shuffle(candidates)
     for title in candidates[:EXTERNAL_MAX_CHECKS]:
         defs = _definitions_from_wikitext(pages[title])
@@ -307,9 +323,12 @@ def fetch_external_words(need):
             for title, wikitext in cat_pages.items():
                 if title in seen or not _is_word_title(title):
                     continue
+                word = title.split("(")[0].strip() or title
+                if word in exclude:
+                    continue
                 defs = _definitions_from_wikitext(wikitext)
                 if defs:
-                    out.append((title.split("(")[0].strip() or title, defs[0]))
+                    out.append((word, defs[0]))
                     seen.add(title)
                 if len(out) >= need:
                     return out
@@ -343,15 +362,29 @@ def load_library():
     return entries
 
 
+def _load_library_json():
+    try:
+        with open(LIBRARY_FILE, encoding="utf-8") as f:
+            return json.load(f)
+    except (FileNotFoundError, ValueError):
+        return None
+
+
 def pick_library_words(state, k):
     """k непомеченных слов из библиотеки. Если все отправлены — второй круг."""
     lib = load_library()
     if not lib:
         return []
-    sent = {e["word"] for e in lib if e["sent"]}
-    fresh = [e for e in lib if e["word"] not in sent]
+    fresh = [e for e in lib if not e["sent"]]
     if not fresh:
+        # Круг закончен: снимаем пометки sent в файле библиотеки и начинаем заново.
         log.info("Библиотека исчерпана (%d слов) — сбрасываю пометки, второй круг", len(lib))
+        data = _load_library_json()
+        if data is not None:
+            for cat in data.get("categories", []):
+                for w in cat.get("words", []):
+                    w["sent"] = False
+            _write_json_atomic(LIBRARY_FILE, data, indent=2)
         fresh = list(lib)
     random.shuffle(fresh)
     return fresh[:k]
@@ -359,18 +392,15 @@ def pick_library_words(state, k):
 
 def mark_library_sent(words):
     """Помечает слова флагом sent: true прямо в word_library.json (коммитится workflow)."""
-    try:
-        with open(LIBRARY_FILE, encoding="utf-8") as f:
-            data = json.load(f)
-    except (FileNotFoundError, ValueError):
+    data = _load_library_json()
+    if data is None:
         return
     targets = set(words)
     for cat in data.get("categories", []):
         for w in cat.get("words", []):
             if w.get("word") in targets:
                 w["sent"] = True
-    with open(LIBRARY_FILE, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=2)
+    _write_json_atomic(LIBRARY_FILE, data, indent=2)
 
 
 def _wiktionary_link(word):
@@ -380,28 +410,27 @@ def _wiktionary_link(word):
 def run_word(state):
     picks = []   # (иконка, слово, значение, ссылка, категория)
 
-    # 1) Живой словарь: может дать 0..EXTERNAL_WORDS_PER_RUN слов
+    # 1) Живой словарь: может дать 0..EXTERNAL_WORDS_PER_RUN слов,
+    #    уже использованные (word_seen) пропускаем.
     ext = []
     try:
-        ext = fetch_external_words(EXTERNAL_WORDS_PER_RUN)
+        ext = fetch_external_words(EXTERNAL_WORDS_PER_RUN,
+                                   exclude=state.get("word_seen") or [])
     except Exception as e:
         log.warning("Слово дня: Викисловарь недоступен (%s) — беру из библиотеки", e)
+    ext_words = []
     for word, meaning in ext:
         picks.append((LIB_ICON, word, meaning, _wiktionary_link(word), "Викисловарь"))
-        remember(state, "word_seen", [word])
+        ext_words.append(word)
 
     # 2) Библиотека добирает остаток (и полностью заменяет словарь при его падении)
+    lib_picks = []
     need = WORDS_PER_DAY - len(picks)
     if need > 0:
         lib_picks = pick_library_words(state, need)
         for e in lib_picks:
             picks.append((e["icon"], e["word"], e["meaning"],
                           _wiktionary_link(e["word"]), e["category"]))
-        if lib_picks:
-            mark_library_sent([e["word"] for e in lib_picks])
-            remember(state, "word_used", [e["word"] for e in lib_picks])
-            log.info("Слова из библиотеки: %s (помечены sent)",
-                     ", ".join(e["word"] for e in lib_picks))
 
     if not picks:
         log.warning("Слова дня: не нашлось ни внешних слов, ни библиотечных")
@@ -423,6 +452,15 @@ def run_word(state):
         "footer": {"text": f"Слова дня • {len(picks)} варианта, каждый выбирает своё"},
     }
     send_embed(os.getenv("WORD_TARGET", ""), embed, "канал слова дня")
+
+    # История и пометки — только после успешной отправки.
+    if ext_words:
+        remember(state, "word_seen", ext_words)
+    if lib_picks:
+        mark_library_sent([e["word"] for e in lib_picks])
+        remember(state, "word_used", [e["word"] for e in lib_picks])
+        log.info("Слова из библиотеки: %s (помечены sent)",
+                 ", ".join(e["word"] for e in lib_picks))
 
     save_state(state)
     log.info("Слова дня отправлены: %s",

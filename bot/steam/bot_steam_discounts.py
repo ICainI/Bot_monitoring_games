@@ -132,9 +132,14 @@ def load_state():
         return {"channels": {}}
 
 
+SEEN_LIMIT = 5000   # сколько последних записей истории хранить на канал
+
+
 def save_state(state):
-    with open(STATE_FILE, "w", encoding="utf-8") as f:
+    tmp = STATE_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
         json.dump(state, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, STATE_FILE)
 
 
 def ch_load_seen(ch):
@@ -142,7 +147,7 @@ def ch_load_seen(ch):
 
 
 def ch_save_seen(ch, seen):
-    ch["seen"] = sorted(seen)
+    ch["seen"] = sorted(seen)[-SEEN_LIMIT:]
 
 
 def ch_load_quota(ch):

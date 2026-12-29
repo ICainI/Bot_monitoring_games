@@ -185,8 +185,8 @@ def map_results_lines(m, names):
             pos = g.get("position")
             mname = f"Карта {pos}" if pos else "Карта"
 
-        # счёт по карте из rounds_score
-        rs = g.get("rounds_score") or []
+        # счёт по карте из results (список {team_id, score})
+        rs = g.get("results") or []
         scores = {}
         for entry in rs if isinstance(rs, list) else []:
             tid = entry.get("team_id", entry.get("teamId"))

@@ -91,7 +91,7 @@ def send_embed(raw_target, embed, label):
     r = requests.post(
         f"https://discord.com/api/v10/channels/{value}/messages",
         headers={"Authorization": f"Bot {token}"},
-        json={"embed": embed},
+        json={"embeds": [embed]},
         timeout=30)
     r.raise_for_status()
 

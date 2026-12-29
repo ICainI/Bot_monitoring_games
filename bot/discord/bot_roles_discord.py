@@ -127,9 +127,25 @@ async def sync_role_permissions(guild, all_roles):
     роли и роли с флагом «Администратор».
     """
     me = guild.me
+    # @everyone — базовая роль: отбираем только право «Изменять никнейм»
+    everyone = guild.default_role
+    if everyone is not None and everyone.permissions.change_nickname:
+        if everyone >= me.top_role:
+            log.warning("Роль @everyone не ниже роли бота — не могу менять её разрешения")
+        else:
+            perms = everyone.permissions
+            perms.change_nickname = False
+            try:
+                await everyone.edit(
+                    permissions=perms,
+                    reason="Только администраторы могут менять никнеймы",
+                )
+                log.info("Роль @everyone: запрещена смена никнейма")
+            except discord.Forbidden:
+                log.warning("Нет прав «Управление ролями» — не смог изменить разрешения роли @everyone")
     for role in all_roles.values():
         if role.is_default():
-            continue  # @everyone — базовая роль, её не трогаем
+            continue  # @everyone уже обработана выше
         if role.permissions.administrator:
             log.warning("Роль %s с флагом «Администратор» — запрет никнеймов невозможен", role.name)
             continue

@@ -144,10 +144,17 @@ MONTHS_RU = {
 
 
 def parse_date_ru(s):
-    """'26 дек. 2026 г.' → datetime.date или None."""
+    """'26 дек. 2026 г.' или ISO '2026-01-15' → datetime.date или None."""
     if not s:
         return None
     s = s.strip().lower()
+    # ISO-формат: "2026-01-15" или "2026-01-15T00:00:00Z"
+    m_iso = re.match(r'^(\d{4})-(\d{1,2})-(\d{1,2})', s)
+    if m_iso:
+        try:
+            return datetime(int(m_iso.group(1)), int(m_iso.group(2)), int(m_iso.group(3))).date()
+        except ValueError:
+            return None
     m = re.search(r'(\d{1,2})\s+([а-яё]+)\.?\s+(\d{4})', s)
     if not m:
         return None

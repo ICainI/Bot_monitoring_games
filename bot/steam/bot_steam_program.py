@@ -162,15 +162,25 @@ def parse_date_ru(s):
 
 # ------------------------------ детали программы ----------------------------
 
+class SteamFetchError(Exception):
+    """Steam не ответил (сеть/429/битый JSON): недоступность товара не подтверждена."""
+
+
 def fetch_details(appid, cc="ru", lang="russian"):
-    """appdetails с региональной проверкой доступности (cc=ru)."""
+    """appdetails с региональной проверкой доступности (cc=ru).
+
+    Возвращает данные товара; None — Steam ответил, что товар недоступен
+    в регионе или удалён (реальная недоступность). Если же ответа нет
+    (сеть, исчерпаны ретраи/429, не-JSON) — бросает SteamFetchError:
+    это временный сбой, и кандидата нельзя помечать как недоступного.
+    """
     r = http_get(STEAM_DETAILS, params={"appids": appid, "cc": cc, "l": lang})
     if r is None:
-        return None
+        raise SteamFetchError(f"appdetails: нет ответа для {appid}")
     try:
         data = r.json().get(str(appid), {})
-    except ValueError:
-        return None
+    except ValueError as e:
+        raise SteamFetchError(f"appdetails: некорректный JSON для {appid}: {e}")
     if not data.get("success") or not data.get("data"):
         return None  # недоступно в регионе или удалено
     return data["data"]
@@ -398,7 +408,12 @@ def monitor():
     added = 0
     for row in todo:
         time.sleep(PAUSE)
-        app = fetch_details(row['appid'])
+        try:
+            app = fetch_details(row['appid'])
+        except SteamFetchError as e:
+            # временный сбой — не добавляем сейчас, попробуем при следующем мониторинге
+            print(f"Пропуск {row['appid']} до следующего мониторинга: {e}")
+            continue
         if not app or app.get('type') not in ('game', 'application', 'software'):
             continue
         if not (app.get('platforms') or {}).get('windows'):
@@ -512,7 +527,13 @@ def send():
     appid, cand = avail[0]
 
     time.sleep(PAUSE)
-    app = fetch_details(appid)
+    try:
+        app = fetch_details(appid)
+    except SteamFetchError as e:
+        # Сеть/429/битый ответ: недоступность НЕ подтверждена — в sent не пишем,
+        # тот же кандидат будет взят при следующем запуске.
+        print(f"Steam не ответил для {appid} ({e}) — кандидата оставляю на следующий запуск")
+        return 1
     if not app:
         # программа пропала из региона — помечаем и берём следующего
         sent[str(appid)] = datetime.now(timezone.utc).isoformat(timespec='seconds')

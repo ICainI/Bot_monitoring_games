@@ -33,8 +33,19 @@ SEEN_FILE = os.path.join(DATA_DIR, "seen_epic_free.json")
 TZ = timezone(timedelta(hours=3))   # часовой пояс сообщений (МСК)
 SEND_PAUSE = float(os.getenv("SEND_PAUSE", "0.6"))  # пауза между сообщениями, с
 
-API_URL = ("https://store-site-backend-static.ak.epicgames.com/"
-           "freeGamesPromotions?locale=ru&country=RU&allowCountries=RU")
+API_URL = "https://store-site-backend-static.ak.epicgames.com/freeGamesPromotions"
+
+# Регион запроса к Epic. По умолчанию — как было (ru/RU/RU). Для RU API сейчас
+# отдаёт пустой список элементов; страну можно переопределить без правки кода:
+#   EPIC_LOCALE=en EPIC_COUNTRY=US EPIC_ALLOW_COUNTRIES=US
+EPIC_LOCALE = os.getenv("EPIC_LOCALE", "ru").strip() or "ru"
+EPIC_COUNTRY = os.getenv("EPIC_COUNTRY", "RU").strip() or "RU"
+EPIC_ALLOW_COUNTRIES = os.getenv("EPIC_ALLOW_COUNTRIES", "RU").strip() or "RU"
+API_PARAMS = {
+    "locale": EPIC_LOCALE,
+    "country": EPIC_COUNTRY,
+    "allowCountries": EPIC_ALLOW_COUNTRIES,
+}
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
 log = logging.getLogger("epic_free_bot")
@@ -68,7 +79,7 @@ def _game_id(game):
 
 
 def fetch_promotions():
-    r = requests.get(API_URL, timeout=30)
+    r = requests.get(API_URL, params=API_PARAMS, timeout=30)
     r.raise_for_status()
     data = r.json()
     return data["data"]["Catalog"]["searchStore"]["elements"]
@@ -162,15 +173,25 @@ def _link(game):
     if not slug:
         url = game.get("urlSlug")
         slug = url.split("/")[0] if url else None
-    return f"https://store.epicgames.com/ru/p/{slug}" if slug else \
-        "https://store.epicgames.com/ru/free-games"
+    return f"https://store.epicgames.com/{EPIC_LOCALE}/p/{slug}" if slug else \
+        f"https://store.epicgames.com/{EPIC_LOCALE}/free-games"
 
 
 def _price(game):
-    try:
-        return game["price"]["totalPrice"]["fmtPrice"]["0"] or ""
-    except (KeyError, TypeError):
-        return ""
+    """Обычная цена из fmtPrice: originalPrice, если её нет — discountPrice.
+
+    Реальный ответ Epic: fmtPrice = {originalPrice, discountPrice, intermediatePrice}
+    (числа в центах лежат рядом, в totalPrice). Пустая строка — если цена нулевая
+    или не указана (безвозвратно бесплатные игры).
+    """
+    total = ((game.get("price") or {}).get("totalPrice") or {})
+    fmt = total.get("fmtPrice") or {}
+    for amount_key in ("originalPrice", "discountPrice"):
+        if total.get(amount_key):
+            value = (fmt.get(amount_key) or "").strip()
+            if value:
+                return value
+    return ""
 
 
 def build_embeds(pairs, status):
@@ -229,27 +250,35 @@ def job():
 
         seen = load_seen()
 
-        # Новое — только то, чего ещё не было в истории.
-        fresh = [(g, s, e) for g, s, e in current + upcoming
-                 if _game_id(g) not in seen]
-
-        if fresh:
-            fresh_ids = {_game_id(g) for g, _, _ in fresh}
-            fresh_current = [x for x in current if _game_id(x[0]) in fresh_ids]
-            fresh_upcoming = [x for x in upcoming if _game_id(x[0]) in fresh_ids]
-            embeds = build_embeds(fresh_current, "now") + build_embeds(fresh_upcoming, "upcoming")
-            send(embeds)
-            log.info("Отправлено в Discord: %d раздач", len(fresh))
-        else:
-            log.info("Новых раздач нет")
-
         # История хранит id объявленных игр. Игры, которые пропали из раздачи,
         # из истории удаляются: если та же игра появится заново (новая раздача
         # или Epic вернёт оффер) — бот снова пришлёт сообщение. А пока раздача
         # идёт, сдвиг дат оффера дубль не создаст.
         active = {_game_id(g) for g, _, _ in current + upcoming}
-        save_seen({gid for gid in seen if gid in active}
-                  | {_game_id(g) for g, _, _ in fresh})
+        seen = {gid for gid in seen if gid in active}
+
+        # Новое — только то, чего ещё не было в истории: сначала «сейчас»,
+        # потом «скоро». История сохраняется после КАЖДОЙ успешной отправки,
+        # чтобы сбой на следующей игре не продублировал уже отправленные.
+        queue = [(x, "now") for x in current] + [(x, "upcoming") for x in upcoming]
+        sent_count = 0
+        for (g, start, end), status in queue:
+            gid = _game_id(g)
+            if gid in seen:
+                continue  # уже было в истории или отправлено выше в этом же прогоне
+            if sent_count:
+                time.sleep(SEND_PAUSE)
+            send(build_embeds([(g, start, end)], status))
+            seen.add(gid)
+            save_seen(seen)
+            sent_count += 1
+
+        if sent_count:
+            log.info("Отправлено в Discord: %d раздач", sent_count)
+        else:
+            log.info("Новых раздач нет")
+
+        save_seen(seen)  # зафиксировать чистку неактивных id, даже если отправок не было
     except Exception:
         log.exception("Ошибка в цикле")
         sys.exit(1)

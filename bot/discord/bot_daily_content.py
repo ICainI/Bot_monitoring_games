@@ -202,19 +202,25 @@ def _clean_wiki_markup(t):
     return re.sub(r"\s+", " ", t).strip()
 
 
+# Заголовок русской части: «= {{-ru-}} =» (современный шаблон) или «== Русский ==» (старый).
+_RU_HEADER_RE = re.compile(r"^(=+)\s*(?:\{\{\s*-ru-\s*\}\}|Русский)\s*\1\s*$", re.M)
+
+
 def _definitions_from_wikitext(wikitext, max_defs=3):
     """Определения из русской части статьи: строки списка '#' до конца секции."""
-    m = re.search(r"^==\s*Русский\s*==\s*$", wikitext, re.M)
+    m = _RU_HEADER_RE.search(wikitext)
     if not m:
         return []
+    # Конец русской части — следующий заголовок того же уровня (другой язык).
+    end_re = r"^={%d}(?!=)" % len(m.group(1))
     rest = wikitext[m.end():]
-    nxt = re.search(r"^==\s*[^=]", rest, re.M)
+    nxt = re.search(end_re, rest, re.M)
     ru_seg = rest[:nxt.start()] if nxt else rest
 
     defs = []
     for line in ru_seg.split("\n"):
         line = line.strip()
-        if not line.startswith("#") or line.startswith("#:"):
+        if not line.startswith("#") or line.startswith(("#:", "#*")):
             continue
         d = _clean_wiki_markup(line.lstrip("#").strip())
         if len(d) >= 10 and d not in defs:

@@ -16,13 +16,57 @@ def _clean_url(raw):
     return m.group(0) if m else ""
 
 
+# Каналы скидок: ключ в data/steam_discounts.json ("channels"."0".."3" — стабильные id,
+# их менять нельзя) -> диапазон скидок в процентах.
+CHANNEL_RANGES = {
+    "0": (100, 100),
+    "1": (80, 99),
+    "2": (50, 79),
+    "3": (0, 49),
+}
+RANGE_TO_CHANNEL = {rng: key for key, rng in CHANNEL_RANGES.items()}
+
+
+def _parse_range(text):
+    """'100' -> (100, 100); '80-99' -> (80, 99); иначе None."""
+    m = re.fullmatch(r"\s*(\d+)\s*(?:[-–—]\s*(\d+)\s*)?", text or "")
+    if not m:
+        return None
+    lo = int(m.group(1))
+    hi = int(m.group(2)) if m.group(2) is not None else lo
+    return (lo, hi)
+
+
 def _load_webhooks(raw):
-    urls = []
-    for part in re.split(r"[,\n]+", raw or ""):
-        url = _clean_url(part)
-        if url and url not in urls:
-            urls.append(url)
-    return urls
+    """Пары «диапазон=URL» через ';' или перевод строки -> {ключ канала: URL}.
+
+    Пример: '100=https://...;80-99=https://...;50-79=https://...;0-49=https://...'.
+    Вебхук привязан к своему диапазону явно, поэтому пустой секрет просто
+    отключает свой канал и не сдвигает адреса остальных.
+    """
+    out = {}
+    for part in re.split(r"[;\n]+", raw or ""):
+        part = part.strip()
+        if not part:
+            continue
+        rng_text, sep, url_raw = part.partition("=")
+        if not sep:
+            log.warning("Webhook без диапазона (%s...) пропущен", part[:30])
+            continue
+        rng = _parse_range(rng_text)
+        key = RANGE_TO_CHANNEL.get(rng)
+        if key is None:
+            log.warning("Webhook с неизвестным диапазоном %r пропущен", rng_text.strip())
+            continue
+        url = _clean_url(url_raw)
+        if not url:
+            log.warning("Диапазон %s: URL пустой — канал не обслуживается", rng_text.strip())
+            continue
+        if key in out:
+            log.warning("Диапазон %s указан дважды — беру первый", rng_text.strip())
+            continue
+        out[key] = url
+    return out
 
 
 WEBHOOKS = _load_webhooks(os.getenv("WEBHOOK_URLS", ""))
@@ -576,24 +620,12 @@ def send(url, embeds):
 
 # ---------- Каналы ----------
 
-def get_channel_discount_range(idx):
-    """0 — 100%, 1 — 80–99%, 2 — 50–79%, 3 — до 49%."""
-    if idx == 0:
-        return (100, 100)
-    elif idx == 1:
-        return (80, 99)
-    elif idx == 2:
-        return (50, 79)
-    elif idx == 3:
-        return (0, 49)
-    return (0, 100)
-
-
-def process_channel(idx, url, all_items, max_per_run, max_per_day, state):
-    ch = state["channels"].setdefault(str(idx), {})
+def process_channel(key, url, all_items, max_per_run, max_per_day, state):
+    """Обработка канала key (ключ CHANNEL_RANGES, он же ключ в state)."""
+    ch = state["channels"].setdefault(key, {})
     seen = ch_load_seen(ch)
 
-    min_pct, max_pct = get_channel_discount_range(idx)
+    min_pct, max_pct = CHANNEL_RANGES[key]
     channel_items = [
         it for it in all_items
         if it.get("discount_percent") is not None
@@ -603,15 +635,15 @@ def process_channel(idx, url, all_items, max_per_run, max_per_day, state):
 
     sent_today = ch_load_quota(ch)
     remaining_today = max_per_day - sent_today
-    log.info("Канал #%d (%d–%d%%): отправлено сегодня %d, осталось %d, новых %d",
-             idx + 1, min_pct, max_pct, sent_today, remaining_today, len(fresh))
+    log.info("Канал #%s (%d–%d%%): отправлено сегодня %d, осталось %d, новых %d",
+             key, min_pct, max_pct, sent_today, remaining_today, len(fresh))
 
     if remaining_today <= 0:
-        log.info("Канал #%d: дневной лимит исчерпан", idx + 1)
+        log.info("Канал #%s: дневной лимит исчерпан", key)
         return 0
 
     if not fresh:
-        log.info("Канал #%d: новых скидок в диапазоне нет", idx + 1)
+        log.info("Канал #%s: новых скидок в диапазоне нет", key)
         return 0
 
     # Грубая сортировка по скидке — отбираем пул для обогащения
@@ -632,11 +664,11 @@ def process_channel(idx, url, all_items, max_per_run, max_per_day, state):
     if REQUIRE_CARDS:
         pool = [it for it in pool if _has_cards(it.get("_details") or {})]
         if not pool:
-            log.info("Канал #%d: игр с карточками в пуле нет", idx + 1)
+            log.info("Канал #%s: игр с карточками в пуле нет", key)
             return 0
 
     if not pool:
-        log.info("Канал #%d: после фильтров кандидатов не осталось", idx + 1)
+        log.info("Канал #%s: после фильтров кандидатов не осталось", key)
         return 0
 
     for it in pool:
@@ -645,22 +677,28 @@ def process_channel(idx, url, all_items, max_per_run, max_per_day, state):
     # Итоговая сортировка — по оценке бота (скидка + отзывы + онлайн + цена + ...)
     pool.sort(key=lambda it: it.get("_score", 0), reverse=True)
     best = pool[0].get("_score", 0)
-    log.info("Канал #%d: обогащено %d кандидатов, лучшая оценка %.1f",
-             idx + 1, len(pool), best)
+    log.info("Канал #%s: обогащено %d кандидатов, лучшая оценка %.1f",
+             key, len(pool), best)
 
     take = min(max_per_run, remaining_today, len(pool))
     batch = pool[:take]
 
-    send(url, build_embeds(batch))
+    # История и лимит сохраняются после КАЖДОЙ успешной отправки:
+    # если очередная карточка не ушла, уже отправленные не продублируются.
+    sent_now = 0
+    for it in batch:
+        if sent_now:
+            time.sleep(SEND_PAUSE)
+        send(url, [build_embed(it)])
+        seen.add(str(it["id"]))
+        sent_now += 1
+        ch_save_seen(ch, seen)
+        ch_save_quota(ch, sent_today + sent_now)
+        save_state(state)
 
-    # История и лимит пишутся только после успешной отправки
-    seen |= {str(it["id"]) for it in batch}
-    ch_save_seen(ch, seen)
-    ch_save_quota(ch, sent_today + take)
-    save_state(state)
-    log.info("Канал #%d: отправлено %d, в очереди ещё %d",
-             idx + 1, take, len(fresh) - take)
-    return take
+    log.info("Канал #%s: отправлено %d, в очереди ещё %d",
+             key, sent_now, len(fresh) - sent_now)
+    return sent_now
 
 
 def _passes_global_filters(it):
@@ -697,8 +735,13 @@ def job():
 
         state = load_state()
         total = 0
-        for idx, url in enumerate(WEBHOOKS):
-            total += process_channel(idx, url, filtered,
+        for key in CHANNEL_RANGES:
+            url = WEBHOOKS.get(key)
+            if not url:
+                log.warning("Канал #%s (%d–%d%%): вебхук не задан — пропуск",
+                            key, *CHANNEL_RANGES[key])
+                continue
+            total += process_channel(key, url, filtered,
                                      max_per_run, max_per_day, state)
 
         if total == 0:

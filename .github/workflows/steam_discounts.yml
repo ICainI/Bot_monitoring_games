@@ -28,9 +28,10 @@ jobs:
       - name: Run bot
         run: python bot/steam/bot_steam_discounts.py
         env:
-          # Порядок важен: канал №1 (100%), №2 (80–99%), №3 (50–79%), №4 (до 49%).
-          # Каждому в steam_state.json соответствует своя секция channels."0"..."3"
-          WEBHOOK_URLS: "${{ secrets.WEBHOOK_STEAM_100 }},${{ secrets.WEBHOOK_STEAM_80 }},${{ secrets.WEBHOOK_STEAM_50 }},${{ secrets.WEBHOOK_STEAM_0 }}"
+          # Пары «диапазон=URL»: каждый секрет привязан к своему диапазону явно,
+          # поэтому пустой секрет просто отключает свой канал и не сдвигает остальные.
+          # Канал 100% → channels."0", 80–99% → "1", 50–79% → "2", 0–49% → "3".
+          WEBHOOK_URLS: "100=${{ secrets.WEBHOOK_STEAM_100 }};80-99=${{ secrets.WEBHOOK_STEAM_80 }};50-79=${{ secrets.WEBHOOK_STEAM_50 }};0-49=${{ secrets.WEBHOOK_STEAM_0 }}"
 
       - name: Commit state
         run: |

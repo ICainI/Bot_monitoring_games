@@ -485,9 +485,17 @@ def job():
 
         fresh, stats = enrich(fresh)
         cards = build_cards(fresh, stats)
-        send(cards)
-        save_seen(seen | new)
-        log.info("Отправлено в Discord: %d новых матчей", len(new))
+        # История сохраняется после КАЖДОЙ успешной отправки: если очередная
+        # карточка не ушла, уже отправленные не продублируются на следующем прогоне.
+        sent = 0
+        for i, (m, card) in enumerate(zip(fresh, cards)):
+            if i:
+                time.sleep(SEND_PAUSE)
+            send([card])
+            seen.add(match_key(m))
+            save_seen(seen)
+            sent += 1
+        log.info("Отправлено в Discord: %d новых матчей", sent)
     except Exception:
         log.exception("Ошибка в цикле")
         sys.exit(1)

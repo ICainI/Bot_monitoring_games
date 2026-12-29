@@ -299,9 +299,17 @@ def job():
             return
 
         fresh = [m for m in matches if match_key(m) in new]
-        send(build_embeds(fresh))
-        save_seen(seen | new)
-        log.info("Отправлено в Discord: %d итогов", len(new))
+        # История сохраняется после КАЖДОЙ успешной отправки: если очередной
+        # итог не ушёл, уже отправленные не продублируются на следующем прогоне.
+        sent = 0
+        for i, m in enumerate(fresh):
+            if i:
+                time.sleep(SEND_PAUSE)
+            send(build_embeds([m]))
+            seen.add(match_key(m))
+            save_seen(seen)
+            sent += 1
+        log.info("Отправлено в Discord: %d итогов", sent)
     except Exception:
         log.exception("Ошибка в цикле")
         sys.exit(1)

@@ -3,7 +3,8 @@
   "4341170": "2026-12-26T19:56:53+00:00",
   "3882070": "2026-12-26T23:21:31+00:00",
   "5244020": "2026-12-27T05:31:49+00:00",
-  "3024870": "2026-12-28T05:48:27+00:00"
+  "3024870": "2026-12-28T05:48:27+00:00",
+  "4544470": "2026-12-29T06:15:00+00:00"
  },
  "candidates": {
   "431960": {
@@ -11,27 +12,27 @@
    "name": "Wallpaper Engine",
    "released": null,
    "review_pct": 97,
-   "review_count": 94563,
+   "review_count": 94581,
    "review_desc": "Крайне положительные",
-   "ts": "2026-12-28T20:44:59+00:00"
+   "ts": "2026-12-29T20:49:15+00:00"
   },
   "908520": {
    "score": 68,
    "name": "fpsVR",
    "released": null,
    "review_pct": 97,
-   "review_count": 2332,
+   "review_count": 2333,
    "review_desc": "Крайне положительные",
-   "ts": "2026-12-28T14:56:49+00:00"
+   "ts": "2026-12-29T20:49:15+00:00"
   },
   "629520": {
    "score": 70,
    "name": "Soundpad",
    "released": null,
    "review_pct": 96,
-   "review_count": 47235,
+   "review_count": 47248,
    "review_desc": "Крайне положительные",
-   "ts": "2026-12-28T20:44:59+00:00"
+   "ts": "2026-12-29T20:49:15+00:00"
   },
   "665300": {
    "score": 48,
@@ -40,7 +41,7 @@
    "review_pct": 95,
    "review_count": 2328,
    "review_desc": "Крайне положительные",
-   "ts": "2026-12-28T20:44:59+00:00"
+   "ts": "2026-12-29T20:49:15+00:00"
   },
   "431730": {
    "score": 63,
@@ -49,16 +50,16 @@
    "review_pct": 97,
    "review_count": 1830,
    "review_desc": "Крайне положительные",
-   "ts": "2026-12-28T20:44:59+00:00"
+   "ts": "2026-12-29T20:49:15+00:00"
   },
   "3431440": {
-   "score": 69,
+   "score": 65,
    "name": "Sound Blocks",
    "released": "2026-12-14",
    "review_pct": 94,
    "review_count": 18,
    "review_desc": "Положительные",
-   "ts": "2026-12-28T20:44:59+00:00"
+   "ts": "2026-12-29T20:49:15+00:00"
   },
   "220700": {
    "score": 48,
@@ -67,61 +68,61 @@
    "review_pct": 94,
    "review_count": 3181,
    "review_desc": "Очень положительные",
-   "ts": "2026-12-28T20:44:59+00:00"
+   "ts": "2026-12-29T20:49:15+00:00"
   },
   "280680": {
    "score": 62,
    "name": "Krita",
    "released": "2014-06-10",
    "review_pct": 94,
-   "review_count": 1953,
+   "review_count": 1957,
    "review_desc": "Очень положительные",
-   "ts": "2026-12-28T20:44:59+00:00"
+   "ts": "2026-12-29T20:49:15+00:00"
   },
   "1366800": {
    "score": 51,
    "name": "Crosshair X",
    "released": "2020-08-17",
    "review_pct": 92,
-   "review_count": 7456,
+   "review_count": 7464,
    "review_desc": "Очень положительные",
-   "ts": "2026-12-28T20:44:59+00:00"
+   "ts": "2026-12-29T20:49:15+00:00"
   },
   "1283970": {
    "score": 64,
    "name": "YoloMouse - Universal Cursor Changer",
    "released": "2020-05-01",
    "review_pct": 92,
-   "review_count": 3076,
+   "review_count": 3078,
    "review_desc": "Очень положительные",
-   "ts": "2026-12-28T20:44:59+00:00"
+   "ts": "2026-12-29T20:49:15+00:00"
   },
   "616720": {
    "score": 62,
    "name": "Live2DViewerEX",
    "released": "2021-12-31",
    "review_pct": 92,
-   "review_count": 3508,
+   "review_count": 3509,
    "review_desc": "Очень положительные",
-   "ts": "2026-12-28T20:44:59+00:00"
+   "ts": "2026-12-29T20:49:15+00:00"
   },
   "1477830": {
    "score": 64,
    "name": "HudSight - оверлей прицела",
    "released": "2021-01-05",
    "review_pct": 90,
-   "review_count": 2026,
+   "review_count": 2027,
    "review_desc": "Очень положительные",
-   "ts": "2026-12-28T20:44:59+00:00"
+   "ts": "2026-12-29T20:49:15+00:00"
   },
   "5296660": {
    "score": 73,
    "name": "Local Realm",
    "released": "2026-10-30",
    "review_pct": 100,
-   "review_count": 57,
+   "review_count": 59,
    "review_desc": "Очень положительные",
-   "ts": "2026-12-28T09:04:18+00:00"
+   "ts": "2026-12-29T20:49:15+00:00"
   },
   "4059160": {
    "score": 71,
@@ -130,7 +131,7 @@
    "review_pct": 100,
    "review_count": 11,
    "review_desc": "Положительные",
-   "ts": "2026-12-28T20:44:59+00:00"
+   "ts": "2026-12-29T20:49:15+00:00"
   },
   "4301100": {
    "score": 64,
@@ -139,16 +140,16 @@
    "review_pct": 96,
    "review_count": 1250,
    "review_desc": "Крайне положительные",
-   "ts": "2026-12-28T20:44:59+00:00"
+   "ts": "2026-12-29T20:49:15+00:00"
   },
   "1096900": {
    "score": 49,
    "name": "RPG Maker MZ",
    "released": "2020-08-27",
    "review_pct": 86,
-   "review_count": 2048,
+   "review_count": 2049,
    "review_desc": "Очень положительные",
-   "ts": "2026-12-28T20:44:59+00:00"
+   "ts": "2026-12-29T20:49:15+00:00"
   },
   "1068820": {
    "score": 58,
@@ -157,43 +158,43 @@
    "review_pct": 86,
    "review_count": 3175,
    "review_desc": "Очень положительные",
-   "ts": "2026-12-28T20:44:59+00:00"
+   "ts": "2026-12-29T20:49:15+00:00"
   },
   "3625270": {
    "score": 66,
    "name": "MateEngine",
    "released": "2025-04-16",
    "review_pct": 97,
-   "review_count": 1088,
+   "review_count": 1090,
    "review_desc": "Крайне положительные",
-   "ts": "2026-12-28T20:44:59+00:00"
+   "ts": "2026-12-29T20:49:15+00:00"
   },
   "4721090": {
    "score": 68,
    "name": "ScagJPT",
    "released": "2026-08-21",
    "review_pct": 97,
-   "review_count": 986,
+   "review_count": 988,
    "review_desc": "Крайне положительные",
-   "ts": "2026-12-28T20:44:59+00:00"
+   "ts": "2026-12-29T20:49:15+00:00"
   },
   "4940750": {
    "score": 67,
    "name": "Vealo - Clean Desktop",
    "released": "2026-08-05",
    "review_pct": 93,
-   "review_count": 1312,
+   "review_count": 1348,
    "review_desc": "Очень положительные",
-   "ts": "2026-12-28T20:44:59+00:00"
+   "ts": "2026-12-29T20:49:15+00:00"
   },
   "4255580": {
    "score": 55,
    "name": "Mouse X",
    "released": "2026-06-10",
    "review_pct": 97,
-   "review_count": 932,
+   "review_count": 936,
    "review_desc": "Крайне положительные",
-   "ts": "2026-12-28T20:44:59+00:00"
+   "ts": "2026-12-29T20:49:15+00:00"
   },
   "235900": {
    "score": 64,
@@ -202,7 +203,7 @@
    "review_pct": 93,
    "review_count": 1201,
    "review_desc": "Очень положительные",
-   "ts": "2026-12-28T20:44:59+00:00"
+   "ts": "2026-12-29T20:49:15+00:00"
   },
   "4088380": {
    "score": 67,
@@ -211,7 +212,7 @@
    "review_pct": 94,
    "review_count": 37,
    "review_desc": "Положительные",
-   "ts": "2026-12-28T20:44:59+00:00"
+   "ts": "2026-12-29T20:49:15+00:00"
   },
   "248170": {
    "score": 60,
@@ -220,43 +221,43 @@
    "review_pct": 87,
    "review_count": 1584,
    "review_desc": "Очень положительные",
-   "ts": "2026-12-28T20:44:59+00:00"
+   "ts": "2026-12-29T20:49:15+00:00"
   },
   "5494780": {
    "score": 72,
    "name": "IconDeck",
    "released": "2026-12-04",
    "review_pct": 92,
-   "review_count": 66,
+   "review_count": 69,
    "review_desc": "Очень положительные",
-   "ts": "2026-12-28T20:44:59+00:00"
+   "ts": "2026-12-29T20:49:15+00:00"
   },
   "3796350": {
    "score": 58,
    "name": "My Auto Clicker",
    "released": null,
    "review_pct": 92,
-   "review_count": 1031,
+   "review_count": 1032,
    "review_desc": "Очень положительные",
-   "ts": "2026-12-28T20:44:59+00:00"
+   "ts": "2026-12-29T20:49:15+00:00"
   },
   "979710": {
    "score": 61,
    "name": "Easy Pose",
    "released": "2026-05-27",
    "review_pct": 92,
-   "review_count": 980,
+   "review_count": 981,
    "review_desc": "Очень положительные",
-   "ts": "2026-12-28T20:44:59+00:00"
+   "ts": "2026-12-29T20:49:15+00:00"
   },
   "4578490": {
    "score": 66,
    "name": "Mei Music",
    "released": "2026-05-01",
    "review_pct": 96,
-   "review_count": 573,
+   "review_count": 578,
    "review_desc": "Крайне положительные",
-   "ts": "2026-12-28T20:44:59+00:00"
+   "ts": "2026-12-29T20:49:15+00:00"
   },
   "5385210": {
    "score": 69,
@@ -265,25 +266,16 @@
    "review_pct": 90,
    "review_count": 11,
    "review_desc": "Положительные",
-   "ts": "2026-12-28T20:44:59+00:00"
+   "ts": "2026-12-29T20:49:15+00:00"
   },
   "1173510": {
    "score": 53,
    "name": "XSOverlay - VR / OVR Desktop Overlay",
    "released": null,
    "review_pct": 84,
-   "review_count": 1482,
+   "review_count": 1484,
    "review_desc": "Очень положительные",
-   "ts": "2026-12-28T20:44:59+00:00"
-  },
-  "4544470": {
-   "score": 74,
-   "name": "veadotube",
-   "released": "2026-12-04",
-   "review_pct": 89,
-   "review_count": 55,
-   "review_desc": "Очень положительные",
-   "ts": "2026-12-28T20:44:59+00:00"
+   "ts": "2026-12-29T20:49:15+00:00"
   },
   "592260": {
    "score": 60,
@@ -302,17 +294,26 @@
    "review_count": 1133,
    "review_desc": "Очень положительные",
    "ts": "2026-12-28T20:44:59+00:00"
+  },
+  "3474900": {
+   "score": 60,
+   "name": "Anima Engine",
+   "released": null,
+   "review_pct": 82,
+   "review_count": 1616,
+   "review_desc": "Очень положительные",
+   "ts": "2026-12-29T08:58:49+00:00"
   }
  },
  "last_pick": {
-  "appid": 3024870,
-  "name": "WallpaperLab",
-  "score": 81,
-  "ts": "2026-12-28T05:48:27+00:00"
+  "appid": 4544470,
+  "name": "veadotube",
+  "score": 74,
+  "ts": "2026-12-29T06:15:00+00:00"
  },
  "last_send": {
-  "appid": 3024870,
+  "appid": 4544470,
   "status": "sent"
  },
- "last_monitor": "2026-12-28T20:44:59+00:00"
+ "last_monitor": "2026-12-29T20:49:15+00:00"
 }
